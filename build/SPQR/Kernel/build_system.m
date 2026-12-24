@@ -1,320 +1,109 @@
 (* ::Package:: *)
 
-(* ::Title:: *)
-(*System Builder and Solver*)
+(* FiniteFlow32 flattens the coefficient rows in target order, on the union of
+   all remainder supports. Retain the public j[...] exponent-vector metadata. *)
+divisionData[graph_, params_, targets_, vars_, basis_] := {
+    graph, params,
+    {"DepVars" -> Array[targ, Length[targets]],
+     "IndepVars" -> (j @@ Exponent[#, vars] & /@ basis), "SparseOutput" -> False},
+    vars
+};
 
+divisionBasis[system_] := ("IndepVars" /. system[[3]]) /.
+    j[exp__] :> Times @@ (system[[4]]^{exp});
 
-Condition[j[a___]*j[b___],Length[{a}] === Length[{b}]]^:=Apply[j,List[a]+List[b]];
-j[a___]^n_^:=Apply[j,n*List[a]];
+(* The division node requires at least one target term. A zero-width output
+   also keeps the graph consistent with the metadata for an all-zero batch. *)
+zeroDivision[graph_] := If[FFAlgRatNumEval[graph, "division", {}] === True &&
+    FFGraphOutput[graph, "division"] =!= $Failed, {}, $Failed];
 
-
-complementUnsorted[l1_,l2_] := Delete[l1,l2//ReplaceAll[PositionIndex[l1]]//DeleteCases[x_/;!ListQ[x]]];
-
-
-generateWeightMatrix[variables_,ordering_] := Module[{},
-	If[(variables // Length) == 1,
-		Return[{{1}}];
-	];
-	If[ordering === Lexicographic,
-		IdentityMatrix[variables // Length] // Return;
-	];
-	If[ordering === DegreeLexicographic,
-		ConstantArray[1,{variables // Length,variables // Length}] // UpperTriangularize // Times[#, {1}~Join~ConstantArray[-1, (variables // Length)-1]]& // Return;
-	];
-	If[ordering === DegreeReverseLexicographic,
-		Join[ConstantArray[1,variables // Length] // List,-IdentityMatrix[(variables // Length)-1] // Reverse] // PadLeft // Return;
-	];
-	If[(Length[variables] == Length[ordering]) && (ordering // SquareMatrixQ) && (ordering // Flatten // Map[rationalQ] // Apply[And]) && (ordering // Transpose // Map[Max] // Thread[#>0]& // Apply[And]),
-		Return[ordering]
-	,
-		Print["Warning: provided matrix is not a valid ordering"];
-	];
-	(*failsafe*)
-	Print["Warning: No valid ordering specified"];
-	Abort[];
+(* With no relations the remainder is the input itself. A zero ideal cannot
+   be submitted to msolve, so supply the coefficients directly in this case. *)
+identityDivision[graph_, params_, targets_, vars_] := Module[{rules, exps, basis, coeffs},
+    rules = CoefficientRules[#, vars, DegreeReverseLexicographic] & /@ targets;
+    exps = Union @@ (Keys /@ rules);
+    If[exps === {}, Return[zeroDivision[graph]]];
+    basis = MonomialList[Total[Times @@ (vars^#) & /@ exps], vars, DegreeReverseLexicographic];
+    exps = Exponent[#, vars] & /@ basis;
+    coeffs = Flatten[Lookup[Association[#], exps, 0] & /@ rules];
+    If[FFAlgRatFunEval[graph, "division", {"in"}, params, Together /@ coeffs] =!= True ||
+       FFGraphOutput[graph, "division"] === $Failed, Return[$Failed]];
+    basis
 ];
-generateWeightMatrix[variables1_,variables2_,ordering_] := BlockDiagonalMatrix[{generateWeightMatrix[variables2,ordering],generateWeightMatrix[variables1,ordering]}] // Normal;
 
-ClearAll @ uniqueName;
-uniqueName[{}, head_String] := head <> "1";
-Condition[
-    uniqueName[names_List, head_String],
-    And[
-        Length[names] > 0,
-        names // AllTrue[StringQ],
-        True
-    ]
-] := Module[{ids},
-    ids = names // Map[StringDelete[head]] // ToExpression // Quiet; 
-    If[ids // AllTrue[IntegerQ],
-        Return[
-            ids // Sort // Last // # + 1& // ToString // head <> #&
-        ]
-    ,
-        Print["Error! Wrong names in unqueName: ", names];
-        Throw[$Failed];
+(* Feed the block GB node straight into the division node. This keeps all
+   intermediate coefficients in the finite field at each sample. *)
+eliminatedDivision[data_, targets_, vars_] := Module[
+    {graph, params, indices, nodes, support, terms, coeffs, targetPattern, idealPattern, k = 0},
+    {graph, params, indices, nodes, support} = data;
+    If[support === {}, Return[identityDivision[graph, params, targets, vars]]];
+    terms = CoefficientRules[#, vars] & /@ targets;
+    coeffs = Together /@ Flatten[Values /@ terms];
+    If[coeffs === {}, Return[zeroDivision[graph]]];
+    If[FFAlgRatFunEval[graph, "targets", {"in"}, params, coeffs] =!= True, Return[$Failed]];
+    targetPattern = Map[{{1, ++k}, Times @@ (vars^First[#])} &, terms, {2}];
+    idealPattern = MapThread[{{2, #1}, #2} &, {indices, support}, 2];
+    If[FFAlgNodePolyDiv[graph, "division", {"targets", First[nodes]},
+            {targetPattern, idealPattern}, vars] =!= True ||
+       FFGraphOutput[graph, "division"] === $Failed, Return[$Failed]];
+    FFPolyDivLearn[graph, vars]
+];
+
+BuildPolynomialSystem::elim = "EliminateVariables must list a proper subset of the variables. Targets must use only the retained variables and parameters.";
+BuildPolynomialSystem::input = "Supply a nonempty list of polynomial targets, distinct variable symbols and a list of extra parameters.";
+Options[BuildPolynomialSystem] = {"MonomialOrder" -> Lexicographic, "ExtraParams" -> {},
+    "EliminateVariables" -> {}, "PrintDebugInfo" -> 0};
+
+BuildPolynomialSystem[targets_List, ideal_List, vars_List, opts : OptionsPattern[]] := Module[
+    {extra, elim, generators, graph, params, basis, keep, data},
+    If[!validOptionsQ[BuildPolynomialSystem, {opts}], Return[$Failed]];
+    extra = OptionValue["ExtraParams"];
+    elim = OptionValue["EliminateVariables"];
+    If[targets === {} || vars === {} || !MatchQ[vars, {__Symbol}] || !DuplicateFreeQ[vars] ||
+       !MatchQ[extra, {___Symbol}] || !DisjointQ[vars, extra] || !AllTrue[targets, PolynomialQ[#, vars]&],
+        Message[BuildPolynomialSystem::input]; Return[$Failed]];
+    If[!ListQ[elim] || !DuplicateFreeQ[elim] || !SubsetQ[vars, elim] ||
+       Length[elim] == Length[vars] || !DisjointQ[Variables[targets], elim],
+        Message[BuildPolynomialSystem::elim]; Return[$Failed]];
+    generators = DeleteCases[Together /@ ideal, 0];
+    If[elim === {},
+        params = systemParameters[Join[generators, targets], vars, extra];
+        graph = newGraph[params];
+        If[graph === $Failed, Return[$Failed]];
+        basis = Which[
+            generators === {}, identityDivision[graph, params, targets, vars],
+            AllTrue[targets, Together[#] === 0 &], zeroDivision[graph],
+            FFAlgPolyDiv[graph, "division", targets, generators, vars, params,
+                MonomialOrder -> "DegreeReverseLexicographic"] =!= True, $Failed,
+            FFGraphOutput[graph, "division"] === $Failed, $Failed,
+            True, FFPolyDivLearn[graph, vars]
+        ],
+        keep = Select[vars, !MemberQ[elim, #]&];
+        data = BuildEliminationSystems[generators, elim, keep, "MonomialOrder" -> DegreeReverseLexicographic,
+            "ExtraParams" -> Union[extra, Complement[Variables[targets], vars]]];
+        If[data === $Failed, Return[$Failed]];
+        {graph, params} = data[[1 ;; 2]];
+        basis = eliminatedDivision[data, targets, keep]
     ];
-    (* names // Sort // Last // # + 1& // ToString // head <> #&; *)
-];
-uniqueName[xs__] := (
-    Print["Error! Wrong arguments in uniqueName: ", {xs}];
-    Throw[$Failed];
-);
-
-
-createSeeds[length_,weight_]:=Join @@ Permutations /@ IntegerPartitions[weight, {length}, Range[0, weight]];
-createAllSeeds[length_,maxweight_]:=createSeeds[length,#]&/@Range[0,maxweight]//Flatten[#,1]&;
-
-Options[BuildPolynomialSystem] = {"MonomialOrder" -> Lexicographic, "IrreducibleMonomials"->{},"EliminateVariables"->{{},0},"PrintDebugInfo"->0,"ExtraParams"->{}, "LinkGraph" -> <||>};
-(**)
-BuildPolynomialSystem[targets_,ideal_,variables_,maxWeight_Integer,opts : OptionsPattern[]]:= Module[
-	{
-	idealj,targetsj,jseeds,equations,sortedMonomials,sortedMonomialsj,monomials,systemSparse,
-	params,nonzeromat,adjlists,graphName,learn,newEqnNumb,irreducibleMonomials,(*targ,*)(*extraparam,*)
-	weightMatrix,varsToTrim,varsNotToTrim,trimDegree,positions,monomialsInIdeal,jseedMonomialsOuter,
-	idealCoefficientMatrix,coefficients,tmp1,tmp2,tmp3,associationRules,systemAssociation,targetAssociation,
-	valuesUniqueToPositions,numberOfRows,numberOfCols,valuesUnique,indexUniqueToPosition,triples,byI,pivots,
-	adjLists,reverseIndex,takePattern,monomialsInTarget,printDebug1,tm
-	},
-	(*only prints the statement if the level set in the option value is equal to or higher than the second option here*)
-	printDebug1[a_,c_] := printDebug[a,OptionValue["PrintDebugInfo"],c];
-	
-	(*extracting data from options*)
-	varsToTrim = OptionValue["EliminateVariables"] // First;
-	varsNotToTrim = complementUnsorted[variables,varsToTrim];
-	trimDegree = OptionValue["EliminateVariables"] // Last;
-
-	(*turning the ideal to j notation*)
-	idealj = Outer[((CoefficientRules[#,variables][[;;,1]]//Map[Apply[j]])*(CoefficientRules[#,variables][[;;,2]]) // Apply[Plus])&,ideal];
-	targetsj = Outer[((CoefficientRules[#,variables][[;;,1]]//Map[Apply[j]])*(CoefficientRules[#,variables][[;;,2]]) // Apply[Plus])&,targets];
-	
-	(*seeding and trimming the generated system*)
-	printDebug1["creating system seeds...",1];
-		tm = AbsoluteTiming[
-		jseeds = createAllSeeds[variables//Length,maxWeight] (*// Map[Apply[j]]*)//MapApply[j];
-		positions = Position[jseeds,j[a___]/;Plus@@({a}[[1;;(varsToTrim // Length)]])<=(maxWeight)-trimDegree] // Flatten;
-		jseeds = jseeds[[positions]];
-	] // First;
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*building the weight matrix for monomial sorting*)
-	If[Length[varsToTrim]==0,
-		weightMatrix = generateWeightMatrix[variables,OptionValue["MonomialOrder"]];
-		,
-		weightMatrix = generateWeightMatrix[varsNotToTrim,varsToTrim,OptionValue["MonomialOrder"]];
-	];
-	
-	(*generating the list of all monomials in the ideal*)
-	monomialsInIdeal = idealj // Cases[#,_j,\[Infinity]]& // DeleteDuplicates;
-	monomialsInTarget = targetsj // Cases[#,_j,\[Infinity]]& // DeleteDuplicates;
-	
-	(*generating all monomials and sorting them*)
-	printDebug1["generating and sorting monomials...",1];
-	tm = AbsoluteTiming[
-		jseedMonomialsOuter = Outer[Times,jseeds,monomialsInIdeal];
-		monomials = Join[(Range[1,targetsj//Length]//Map[targ]//Reverse),(Join[jseeds,jseedMonomialsOuter,monomialsInTarget] // Flatten // DeleteDuplicates) // MapApply[List]//SortBy[weightMatrix . #&]//Reverse // MapApply[j]];
-	] // First;
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*extracting all unique coefficients (functions) of the parameters*)
-	idealCoefficientMatrix = CoefficientArrays[idealj,monomialsInIdeal] // Last // Normal;
-	coefficients = idealCoefficientMatrix // SparseArray // #["NonzeroValues"]& // DeleteDuplicates // Sort;
-	
-	(*rows and columns of final matrix*)
-	{numberOfRows, numberOfCols} = {(jseeds // Length)*(idealj // Length) + (targetsj // Length),monomials // Length};
-	
-	(*preprocessing lists for system construction*)
-	printDebug1[StringJoin["preparing to generate system of size ",numberOfRows//ToString," x ",numberOfCols//ToString,"..."],1];
-	tm = AbsoluteTiming[
-		tmp1 = idealCoefficientMatrix -> ((jseedMonomialsOuter) // ReplaceAll[PositionIndex[monomials]]) // ReplaceAll[{x_} /; IntegerQ[x]->x] // Map[Thread] // Thread;
-		tmp2 = Table[tmp1[[All,1,i]] -> tmp1[[All,2]] // Thread // DeleteCases[#,x_/;(x//First)==0]&,{i,1,idealj // Length}];
-		tmp3 = Table[tmp2 // Map[Cases[#,x_/;(x//First)==i]&] // Part[#,All,All,2]&, {i,coefficients}];
-	
-		(*building lists for system construction*)
-		associationRules = Table[Table[Table[{Range[(jseedMonomialsOuter // Length)]+(targetsj // Length)+(jseedMonomialsOuter // Length)*(k-1),i} // Transpose,{i,l[[k]]}] // Transpose // Flatten[#,1]&,{k,1,idealj//Length}] // Apply[Join],{l,tmp3}];
-		systemAssociation = coefficients -> associationRules // Thread // Association;
-		targetAssociation = Table[targ[i]-targetsj[[i]],{i,1,targetsj//Length}] // CoefficientArrays[#,monomials]& // Last // ArrayRules // Most // GroupBy[Last] // Part[#, All, All, 1]&;
-		valuesUniqueToPositions = Merge[{targetAssociation,systemAssociation},Join//Apply];
-		valuesUnique = valuesUniqueToPositions // Keys;
-		indexUniqueToPosition = valuesUniqueToPositions // KeyMap[Position[valuesUnique, #, {1}]& /* (Part[#, 1, 1]&)];
-	] // First;
-	
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*parameters of system*)
-	params = Join[Complement[Join[ideal // Variables, targets // Variables],variables],OptionValue["ExtraParams"]];
-	If[Length[params]<2,params=params~Join~{extraparam}];
-	
-	(*generating adjacency lists and take patterns for FiniteFlow loading*)
-	printDebug1["generating system...",1];
-	tm = AbsoluteTiming[
-		triples = Flatten[KeyValueMap[Function[{k,lst},Prepend[k]/@lst],indexUniqueToPosition],1];
-		byI = GroupBy[triples,#[[2]]&];
-		pivots = Sort@Keys[byI];
-		adjLists = Map[Sort@DeleteDuplicates@#[[All,3]]&,byI/@pivots];
-		reverseIndex = Association@Flatten@KeyValueMap[Thread[#2->#1]&,indexUniqueToPosition];
-		takePattern = MapIndexed[Thread[{#2[[1]],#1}]&,adjLists]// Map[Lookup[reverseIndex,#]&] //Flatten // Thread[{1, #}]&;
-	]//First;
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*generating the FiniteFlow graph and loading in the unique non zero values*)
-	printDebug1["building FiniteFlow Graph...",1];
-	uniqueNonZeroesName = "uniqueNonZeroes" // Unique;
-	tm = AbsoluteTiming[
-	    If[SameQ[OptionValue["LinkGraph"], <||>],
-	        printDebug1["Default branch (no link graph)",1];
-            graphName = Unique[SPQRGraph]//ToString;
-            FFDeleteGraph[graphName];
-            FFNewGraph[graphName,"in",params];
-            FFAlgRatFunEval[graphName, uniqueNonZeroesName, {"in"}, params, valuesUnique];
-        ,
-            printDebug1["Link graph branch",1];
-            graphName = OptionValue["LinkGraph"]["graphName"];
-            params = OptionValue["LinkGraph"]["params"];
-            FFAlgRatFunEval[graphName, uniqueNonZeroesName,
-                {OptionValue["LinkGraph"]["graphNode"]},
-                OptionValue["LinkGraph"]["symbolsToLink"],
-                valuesUnique
-            ];
-        ];
-	]//First;
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*building the full matrix in FiniteFLow using take patterns*)
-	printDebug1["loading system data into FiniteFlow Graph...\n\n",1];
-	takeName = "take" // Unique;
-	solvedSystemNames = Cases[
-	    FiniteFlow`Private`FFGraphNodes[graphName],
-	    x_ /; StringMatchQ[ToString[x],"solvedSystem" ~~ ___]
-    ];
-	solvedSystemNames // Map[FFDeleteNode[graphName,#]&];
-	(* solvedSystemName = "solvedSystem" // Unique; *)
-	solvedSystemName = uniqueName[solvedSystemNames, "solvedSystem"];
-	printDebug1["Introduced solvedSystemName = " <> ToString[solvedSystemName] <> "\n\n", 1];
-	FFDeleteNode[graphName,solvedSystemName];
-	tm = AbsoluteTiming[
-		FFAlgTake[graphName, takeName, {uniqueNonZeroesName}, takePattern];
-		FFGraphOutput[graphName, takeName];
-		FFAlgNodeSparseSolver[
-			graphName,
-			solvedSystemName,
-			{takeName},
-			adjLists,
-			monomials,
-			"NeededVars"->(Range[1,targetsj//Length]//Map[targ]//Reverse)
-		];
-	] // First;
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	
-	(*learning the graph*)
-	printDebug1["learning irreducible monomials...",1];
-	tm = AbsoluteTiming[
-	FFGraphOutput[graphName, solvedSystemName];
-	FFSolverOnlyHomogeneous[graphName, solvedSystemName];
-	FFSetLearningOptions[graphName, solvedSystemName, "MaxSingularPoints"->10^4];
-	learn = FFSparseSolverLearn[graphName, monomials];
-	] // First;
-	printDebug1["learn: " <> ToString[learn],1];
-	
-	printDebug1[StringJoin["done: ",ToString[tm],"s\n\n"],1];
-	newEqnNumb=FFSparseSolverMarkAndSweepEqs[graphName, solvedSystemName];
-	irreducibleMonomials = "IndepVars"//ReplaceAll[learn] // ReplaceAll[j[x__]:>Times@@(variables^{x})];
-
-	Sow[Association[{
-	    "targets" -> targets,
-	    "ideal" -> ideal,
-	    "variables" -> variables,
-	    "maxWeight" -> maxWeight,
-	    "indepEqs" -> indepEqs,
-	    "takePattern" -> takePattern,
-	    "adjLists" -> adjLists,
-	    "pivots" -> pivots,
-	    "reverseIndex" -> reverseIndex,
-	    "valuesUnique" -> valuesUnique,
-	    "monomials" -> monomials,
-	    "targetsj" -> targetsj,
-	    "targetAssociation" -> targetAssociation,
-	    "systemAssociation" -> systemAssociation,
-	    Nothing
-	}]];
-	
-	printDebug1[StringJoin["final number of equations needed: ", newEqnNumb // ToString], 2];
-	
-	(*checking if the graph has been learned correctly*)
-	If[(OptionValue["IrreducibleMonomials"] // Length)=!=0,
-		(*check here if we match the expected monomials*)
-		If[SubsetQ[OptionValue["IrreducibleMonomials"], irreducibleMonomials],
-			(*check passed*)
-			Nothing;
-		,
-			(*check failed*)
-			Print["Irreducible monomials do not match. Try increasing the system size"];
-			Print["Found ", irreducibleMonomials // Length," monomials: ",irreducibleMonomials];
-			Return[$Failed[irreducibleMonomials // Length // Evaluate]];
-		];
-	];
-	
-	(*If[$Notebooks && (*(Head[output] === $Failed) &&*) (opts//Association)["PrintDebugInfo"]>0,
-		outs=Cells[EvaluationNotebook[],CellStyle->"Print"];
-		NotebookDelete[outs[[-1;;]]];
-	];*)
-	
-	Return[{graphName,params,learn,variables}];
-];
-BuildPolynomialSystem[targets_,ideal_,variables_,minMaxWeight_List,opts : OptionsPattern[]]:=Module[
-	{
-		index,output,outs
-	},
-	
-	index = minMaxWeight[[1]];
-	output = {"0"};
-	Monitor[
-		Until[
-			Or[(Head[output] =!= $Failed),index > minMaxWeight[[2]]]
-		,
-			If[index=!=minMaxWeight[[1]],printDebug["\n\n",(opts//Association)["PrintDebugInfo"],1]];
-			(*if no GUI*)
-			If[!TrueQ[$Notebooks],Print[StringJoin["trying weight: ",ToString[index], ", found ", ToString[output[[1]]], " monomials at weight: ",ToString[index-1]]];];
-			If[index === minMaxWeight[[2]],
-				output = BuildPolynomialSystem[targets,ideal,variables,index,opts];
-			,
-				output = Block[{Print=Nothing},BuildPolynomialSystem[targets,ideal,variables,index,opts]];
-			];
-			index++;
-		];
-		,
-		StringJoin["trying weight: ",ToString[index], ", found ", ToString[output[[1]]], " monomials at weight: ",ToString[index-1]]
-	];
-	
-	If[$Notebooks && (opts//Association)["PrintDebugInfo"]>0,
-		outs=Cells[EvaluationNotebook[],CellStyle->"Print"];
-		NotebookDelete[outs[[-1;;]]];
-	];
-	
-	If[Head[output] =!= $Failed, 
-		(*fix no GUI line spacing*)
-		If[TrueQ[$Notebooks],
-			Print["system closed at weight: ", index-1];
-		,
-			Print[" "];
-			Print["system closed at weight: ", index-1];
-		];
-		Return[output];
-	,
-		(*Return[Head[output]];*)
-		Return[output];
-	];
+    If[!ListQ[basis], FFDeleteGraph[graph]; Return[$Failed]];
+    If[OptionValue["PrintDebugInfo"] > 0,
+        Print["Learned ", Length[basis], " remainder monomials for ", Length[targets], " targets."]];
+    divisionData[graph, params, targets, vars, basis]
 ];
 
-
-Options[ReconstructPolynomialRemainder] = {"Vector" -> False,"PrintDebugInfo"->1,"DeleteGraph"->True,"NThreads"->FFNThreads};
-ReconstructPolynomialRemainder[output_List,OptionsPattern[]] := Module[{reconstructed,ans},
-	reconstructed = FFReconstructFunction[output[[1]],output[[2]],"PrintDebugInfo"->OptionValue["PrintDebugInfo"],"MaxPrimes"->200,"MaxDegree"->1000,"NThreads"->OptionValue["NThreads"]];
-	If[OptionValue["Vector"],
-		ans=ArrayReshape[reconstructed,{"DepVars","IndepVars"}//ReplaceAll[output[[3]]]//Map[Length]];
-	,
-		ans=ArrayReshape[reconstructed,{"DepVars","IndepVars"}//ReplaceAll[output[[3]]]//Map[Length]] // Dot[#,"IndepVars"//ReplaceAll[output[[3]]]]& // ReplaceAll[j[x__]:>Times@@(output[[4]]^{x})];
-	];
-	If[OptionValue["DeleteGraph"],FFDeleteGraph[output[[1]]//Evaluate]];
-	Return[ans];
+Options[ReconstructPolynomialRemainder] = {"Vector" -> False, "PrintDebugInfo" -> 1,
+    "DeleteGraph" -> True, "NThreads" -> FFNThreads};
+ReconstructPolynomialRemainder[$Failed, OptionsPattern[]] := $Failed;
+ReconstructPolynomialRemainder[system_List, OptionsPattern[]] := Module[
+    {graph = First[system], n = Length["DepVars" /. system[[3]]], basis, coeffs, rows},
+    If[!FFAlgQ[graph, "in"], Message[FF::nograph, graph]; Return[$Failed]];
+    basis = divisionBasis[system];
+    coeffs = If[basis === {}, {},
+        reconstructCoefficients[graph, "division", system[[2]], FFReconstructFunction, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
+            "MaxPrimes" -> 200, "MaxDegree" -> 1000, "NThreads" -> OptionValue["NThreads"]]];
+    If[OptionValue["DeleteGraph"], FFDeleteGraph[graph]];
+    If[!ListQ[coeffs] || Length[coeffs] =!= n Length[basis], Return[$Failed]];
+    If[basis === {}, Return[ConstantArray[If[OptionValue["Vector"], {}, 0], n]]];
+    rows = Partition[coeffs, Length[basis]];
+    If[OptionValue["Vector"], rows, rows . basis]
 ];

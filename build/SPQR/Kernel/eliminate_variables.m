@@ -4,246 +4,227 @@
 (*Characteristic Polynomial and Variable Elimination Routines*)
 
 
-BuildCharacteristicPolynomial[cmatData_,index_]:=Module[
-	{
-	params,n,traceTakePattern,diagMat,sumPatternVars,sumPattern,
-	dvar,dvars,c,J,AM,M,cptsAM,trAM,numprefactor,sgnchar,charps
-	,
-	Nothing
-	},
-	
-	params = cmatData[[2]];
-	(*nxn cmatrix*)
-	n = cmatData[[3]] // Length;
-	
-	traceTakePattern = Table[1+i*n+i,{i,0,n-1}] // {{1},#}& // Tuples;
-	diagMat = dvar*IdentityMatrix[n]//Flatten;
-	(*sumPatternVars = Array[dvars,n];
-	sumPattern = sumPatternVars // Apply[Plus];*)
-	
-	(*Faddeev\[Dash]LeVerrier algorithm*)
-	FFAlgRatFunEval[cmatData[[1]],c[n+1]//ToString,{"in"},params,{0}];
-	FFAlgRatFunEval[cmatData[[1]],c[n]//ToString,{"in"},params,{1}];
-	FFAlgRatFunEval[cmatData[[1]],J[n]//ToString,{c[n]//ToString},{dvar},diagMat];
-	FFAlgRatFunEval[cmatData[[1]],AM[0]//ToString,{c[n+1]//ToString},{dvar},diagMat];
-	
+(* Faddeev-LeVerrier, with leading coefficient (-1)^n so that the
+   constant term of det(A - t I) is det(A) for both odd and even n. *)
+characteristicNode[graph_, source_, n_] := Module[
+	{diagonal = Flatten[IdentityMatrix[n]], traceIndices, coefficient, matrix,
+	 product, trace, factor, shift, scalar},
+	traceIndices = {1, #} & /@ Range[1, n^2, n + 1];
+	coefficient[n] = matrixNode[graph, FFAlgRatNumEval, {(-1)^n}];
+	matrix = matrixNode[graph, FFAlgRatNumEval, (-1)^n diagonal];
 	Do[
-		(*Print[k];*)
-		FFAlgAdd[cmatData[[1]],M[k]//ToString,{AM[k-1]//ToString,J[n-k+1]//ToString}];
-		FFAlgMatMul[cmatData[[1]],AM[k]//ToString,{cmatData[[4]][[index]],M[k]//ToString},n,n,n];
-
-		(*FFAlgTake[cmatData[[1]],cptsAM[k]//ToString,{AM[k]//ToString},traceTakePattern];
-		FFAlgRatExprEval[cmatData[[1]],trAM[k]//ToString,{cptsAM[k]//ToString},sumPatternVars,{sumPattern}];*)
-		FFAlgTakeAndAdd[cmatData[[1]],trAM[k]//ToString,{AM[k]//ToString},{traceTakePattern}];
-
-		FFAlgRatFunEval[cmatData[[1]],numprefactor[k]//ToString,{"in"},params,{-1/k}];
-		FFAlgMul[cmatData[[1]],c[n-k]//ToString,{numprefactor[k]//ToString,trAM[k]//ToString}];
-		If[k<n,FFAlgRatFunEval[cmatData[[1]],J[n-k]//ToString,{c[n-k]//ToString},{dvar},diagMat]];
-		,
-		{k,n}
+		product = matrixNode[graph, FFAlgMatMul, {source, matrix}, n, n, n];
+		trace = matrixNode[graph, FFAlgTakeAndAdd, {product}, {traceIndices}];
+		factor = matrixNode[graph, FFAlgRatNumEval, {-1/k}];
+		coefficient[n - k] = matrixNode[graph, FFAlgMul, {factor, trace}];
+		If[k < n,
+			shift = matrixNode[graph, FFAlgRatExprEval, {coefficient[n - k]}, {scalar}, scalar diagonal];
+			matrix = matrixNode[graph, FFAlgAdd, {product, shift}]
+		],
+		{k, n}
 	];
-	
-	(*collect outputs*)
-	FFAlgTake[cmatData[[1]],sgnchar[cmatData[[4]][[index]][[1]]]//ToString,Array[c,n+1,0]//Map[ToString],Range[n+1]//{#,{1}}&//Tuples];
-	
-	(*flip sign for odd dimensional matrices*)
-	FFAlgRatExprEval[cmatData[[1]],char[cmatData[[4]][[index]][[1]]]//ToString,{sgnchar[cmatData[[4]][[index]][[1]]]//ToString},Array[dvars,n+1],(-1)^n Array[dvars,n+1]];
-	
-	FFGraphOutput[cmatData[[1]],char[cmatData[[4]][[index]][[1]]]//ToString];
-	Return[{cmatData[[1]],params,cmatData[[3]],char[cmatData[[4]][[index]][[1]]]//ToString}];
+	matrixNode[graph, FFAlgChain, Array[coefficient, n + 1, 0]]
 ];
 
 
-BuildCharacteristicPolynomials[cmatData_,inputList_List]:=Module[
-	{outputs},
-	outputs = Table[BuildCharacteristicPolynomial[cmatData,index],{index,inputList}];
-	Return[outputs[[1,1;;3]]~Join~{outputs[[;;,4]]}];
+BuildCharacteristicPolynomials::index = "The matrix indices `1` are out of range.";
+BuildCharacteristicPolynomials[$Failed, ___] := $Failed;
+BuildCharacteristicPolynomials[data_List] := BuildCharacteristicPolynomials[data, Range[Length[data[[4]]]]];
+BuildCharacteristicPolynomials[data_List, index_Integer] := BuildCharacteristicPolynomials[data, {index}];
+BuildCharacteristicPolynomials[{graph_, params_List, basis_List, nodes_List, _List}, indices_List] := Module[
+	{n = Length[basis], outputs},
+	If[!AllTrue[indices, IntegerQ[#] && 1 <= Abs[#] <= Length[nodes] &],
+		Message[BuildCharacteristicPolynomials::index, indices]; Return[$Failed]
+	];
+	Catch[
+		outputs = characteristicNode[graph, #, n] & /@ nodes[[indices]];
+		If[outputs =!= {}, matrixOutput[graph, Last[outputs]]];
+		{graph, params, basis, outputs},
+		matrixFailure
+	]
 ];
-BuildCharacteristicPolynomials[cmatData_]:=BuildCharacteristicPolynomials[cmatData,cmatData[[4]]//Length//Range];
-BuildCharacteristicPolynomials[cmatData_,input_Integer]:=BuildCharacteristicPolynomials[cmatData,{input}];
 
 
-Options[ReconstructCharacteristicPolynomials] = {"PrintDebugInfo"->1,"DeleteGraph"->True,"Mod"->False,"FFPrimeNo"->0,"NThreads"->FFNThreads};
-ReconstructCharacteristicPolynomials[characteristicPolynomialData_,elements1_List,opts : OptionsPattern[]]:=Module[
-	{
-		chain,reconstructed,nmats,n,takePattern,elements
-	},
-	
-	nmats = characteristicPolynomialData // Last // Length;
-	n = characteristicPolynomialData[[3]] // Length;
-	
-	elements = Check[n+1 // Range // Part[#, elements1]&,
-		Print["Warning: Index out of range"];
-		Abort[];
-	] // Quiet;
-	
-	takePattern = {nmats // Range, elements} // Tuples;
-	
-	FFAlgTake[characteristicPolynomialData[[1]], chain // ToString, characteristicPolynomialData[[4]], takePattern];
-	FFGraphOutput[characteristicPolynomialData[[1]], chain // ToString];
-	
-	If[OptionValue["Mod"],
-		reconstructed = FFReconstructFunctionMod[
-			characteristicPolynomialData[[1]],characteristicPolynomialData[[2]],
-			"MaxDegree"->1000,"MaxPrimes"->200,"PrintDebugInfo"->OptionValue["PrintDebugInfo"],"StartingPrimeNo"->OptionValue["FFPrimeNo"],"NThreads"->OptionValue["NThreads"]
+Options[ReconstructCharacteristicPolynomials] = {
+	"PrintDebugInfo" -> 1, "DeleteGraph" -> True, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads
+};
+ReconstructCharacteristicPolynomials::index = "The coefficient indices `1` are out of range.";
+ReconstructCharacteristicPolynomials[$Failed, ___] := $Failed;
+ReconstructCharacteristicPolynomials[data_List, opts : OptionsPattern[]] :=
+	ReconstructCharacteristicPolynomials[data, Range[Length[data[[3]]] + 1], opts];
+ReconstructCharacteristicPolynomials[{graph_, params_List, basis_List, nodes_List}, indices_List, OptionsPattern[]] := Module[
+	{n = Length[basis], count = Length[nodes], elements, output, result, options},
+	If[!AllTrue[indices, IntegerQ[#] && 1 <= Abs[#] <= n + 1 &],
+		Message[ReconstructCharacteristicPolynomials::index, indices]; Return[$Failed]
+	];
+	(* As with Part, negative indices count from the highest power. *)
+	elements = Range[n + 1][[indices]];
+	options = {"MaxDegree" -> 1000, "MaxPrimes" -> 200, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
+		"NThreads" -> OptionValue["NThreads"]};
+	result = Catch[
+		If[count == 0 || elements === {}, Throw[{}, matrixFailure]];
+		output = matrixNode[graph, FFAlgTake, nodes, Tuples[{Range[count], elements}]];
+		matrixOutput[graph, output];
+		If[OptionValue["Mod"],
+			reconstructCoefficients[graph, output, params, FFReconstructFunctionMod, "StartingPrimeNo" -> OptionValue["FFPrimeNo"], Sequence @@ options],
+			reconstructCoefficients[graph, output, params, FFReconstructFunction, Sequence @@ options]
+		],
+		matrixFailure
+	];
+	If[OptionValue["DeleteGraph"], FFDeleteGraph[graph]];
+	If[!ListQ[result] || Length[result] =!= count Length[elements], Return[$Failed]];
+	If[elements === {}, ConstantArray[{}, count], Partition[result, Length[elements]]]
+];
+
+
+Options[SPQRDet] = {"PrintDebugInfo" -> 1, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads};
+SPQRDet::square = "Expected a square matrix.";
+SPQRDet[matrix_, OptionsPattern[]] := Module[
+	{graph, params, entries, input, data, result},
+	If[!SquareMatrixQ[matrix], Message[SPQRDet::square]; Return[$Failed]];
+	entries = Flatten[Normal[matrix]];
+	params = systemParameters[entries, {}];
+	graph = newGraph[params];
+	If[graph === $Failed, Return[$Failed]];
+	result = Catch[
+		input = matrixNode[graph, FFAlgRatExprEval, {"in"}, params, entries];
+		data = BuildCharacteristicPolynomials[{graph, params, Range[Length[matrix]], {input}, {}}, 1];
+		ReconstructCharacteristicPolynomials[data, {1}, "DeleteGraph" -> False,
+			"Mod" -> OptionValue["Mod"], "FFPrimeNo" -> OptionValue["FFPrimeNo"],
+			"PrintDebugInfo" -> OptionValue["PrintDebugInfo"], "NThreads" -> OptionValue["NThreads"]],
+		matrixFailure
+	];
+	FFDeleteGraph[graph];
+	If[ListQ[result], result[[1, 1]], $Failed]
+];
+
+
+(* The GB node emits all coefficients in polynomial order, including leading ones. *)
+eliminationData[graph_, params_, node_, support_] := Module[{lengths = Length /@ support},
+	{graph, params, TakeList[Range[Total[lengths]], lengths], {node}, support}
+];
+
+BuildEliminationSystems::vars = "Supply disjoint lists of distinct variable symbols and a list of extra parameters distinct from the variables.";
+BuildEliminationSystems::learn = "FiniteFlow32 could not learn a Gröbner basis for the elimination ideal.";
+FindEliminationMonomials::prime = "Modulus must be Automatic or a FiniteFlow32 prime, such as FFPrimeNo[0].";
+
+eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_] := Module[
+	{vars = Join[elim, keep], params, graph, generators, support, learn, aux, node = "groebner"},
+	If[!DuplicateFreeQ[vars] || !MatchQ[vars, {___Symbol}] ||
+		!MatchQ[extra, {___Symbol}] || !DisjointQ[vars, extra],
+		Message[BuildEliminationSystems::vars]; Return[$Failed]
+	];
+	generators = DeleteCases[Together /@ ideal, 0];
+	params = systemParameters[generators, vars, extra];
+	If[!ListQ[params], Return[$Failed]];
+	graph = newGraph[params];
+	If[graph === $Failed, Return[$Failed]];
+
+	learn[polys_, variables_] := Module[{},
+		If[FFAlgGroebner[graph, node, polys, variables, params,
+				MonomialOrder -> "DegreeReverseLexicographic", EliminateVariables -> elim] =!= True ||
+			FFGraphOutput[graph, node] === $Failed ||
+			(prime =!= Automatic && FFSetLearningOptions[graph, node, "PrimeNo" -> prime] === $Failed),
+			Return[Missing["InvalidGraph"]]
 		];
-	,
-		If[OptionValue["FFPrimeNo"]!=0,Print["Note: FFPrimeNo value will be ignored"]];
-		reconstructed = FFReconstructFunction[
-			characteristicPolynomialData[[1]],characteristicPolynomialData[[2]],
-			"MaxDegree"->1000,"MaxPrimes"->200,"PrintDebugInfo"->OptionValue["PrintDebugInfo"],"NThreads"->OptionValue["NThreads"]
-		];
+		FFGroebnerLearn[graph]
 	];
-	If[OptionValue["DeleteGraph"],FFDeleteGraph[characteristicPolynomialData[[1]]//Evaluate]];
-	Return[reconstructed // ArrayReshape[#,{nmats,elements//Length}]&];
-];
-ReconstructCharacteristicPolynomials[characteristicPolynomialData_,opts : OptionsPattern[]]:=ReconstructCharacteristicPolynomials[characteristicPolynomialData,1+(characteristicPolynomialData[[3]]//Length)//Range,opts];
 
-
-(*high level determinant calculator*)
-Options[SPQRDet] = {"PrintDebugInfo"->1,"Mod"->False,"FFPrimeNo"->0};
-SPQRDet[matrix_,opts : OptionsPattern[]]:=Module[
-	{
-		graphname,matname,params,irredsPlaceholder,data,output,rec
-	},
-	
-	If[!SquareMatrixQ[matrix],Print["not a square matrix"];Return[$Failed]];
-	
-	params = matrix // Variables;
-	If[Length[params]<2,params=params~Join~{extraparam}];
-	
-	FFNewGraph[graphname//ToString,"in",params];
-	FFAlgRatExprEval[graphname//ToString,m[matname//ToString],{"in"},params,matrix//Flatten];
-	
-	irredsPlaceholder = matrix // Length // Range;
-	data = {graphname//ToString,params,irredsPlaceholder,{m[matname//ToString]},{}};
-	
-	output = BuildCharacteristicPolynomials[data,1];
-	rec = ReconstructCharacteristicPolynomials[output,{1},opts] // First // First;
-	
-	Return[rec];
+	support = Which[
+		generators === {}, {},
+		keep === {}, $Failed,
+		elim === {}, learn[generators, vars],
+		True, Quiet[learn[generators, vars], FF::logerr]
+	];
+	(* FiniteFlow32 reports failure for a zero elimination ideal and requires a
+	   surviving variable. Adjoining a fresh variable set to zero distinguishes
+	   an empty basis from a backend error without changing any other relation. *)
+	If[support === $Failed && (elim =!= {} || keep === {}),
+		node = "groebnerAux";
+		support = learn[Append[generators, aux], Append[vars, aux]];
+		If[support === {{aux}}, support = {}]
+	];
+	If[support === {},
+		node = "empty";
+		If[FFAlgRatNumEval[graph, node, {}] =!= True || FFGraphOutput[graph, node] === $Failed,
+			support = $Failed
+		]
+	];
+	If[!ListQ[support] || !FreeQ[support, aux],
+		FFDeleteGraph[graph]; Message[BuildEliminationSystems::learn]; Return[$Failed]
+	];
+	eliminationData[graph, params, node, support]
 ];
 
-
-BuildEliminationSystem[cmatData_,monomialList_] := Module[
-	{
-		cmatSize,cmats,processedMonomials,monomialCmats,takePattern,transposePattern,
-		intermediatenode1,intermediatenode2,vars,outputNode,f,learn,survivingVarsIndex
-		,
-		Nothing
-	},
-	
-	cmatSize = cmatData[[3]] // Length;
-	processedMonomials = monomialList // Reverse // Times[#,Join[ConstantArray[-1,(Length[#]-1)],{1}]]&;
-	
-	monomialCmats = BuildTargetCompanionMatrices[processedMonomials,cmatData];
-	takePattern = Range[1+cmatSize^2-cmatSize,cmatSize^2] // {Range[processedMonomials//Length],#}& // Tuples;
-	transposePattern = Range[1,cmatSize*(processedMonomials // Length)] // ArrayReshape[#,{processedMonomials // Length,cmatSize}]& // Transpose // Flatten // {{1},#}& // Tuples;
-	
-	intermediatenode1 = "cmatRemainders$" // Unique // ToString;
-	FFAlgTake[monomialCmats[[1]],intermediatenode1,monomialCmats[[4]],takePattern];
-	
-	intermediatenode2 = "cmatRemaindersTransposed$" // Unique // ToString;
-	FFAlgTake[monomialCmats[[1]],intermediatenode2,{intermediatenode1},transposePattern];
-	
-	vars = Array[f,(processedMonomials // Length)-1];
-	outputNode = "coefficients$" // Unique // ToString;
-	FFAlgNodeDenseSolver[monomialCmats[[1]],outputNode,{intermediatenode2},cmatSize,vars];
-	If[learn==$Failed,Print["WARNING: Failed to fit ansatz. Are the given monomials correct?"]; Abort[];];
-	
-	FFGraphOutput[monomialCmats[[1]],outputNode];
-	learn = FFDenseSolverLearn[monomialCmats[[1]],vars];
-	(*Print[learn];*)
-	If[(Length["IndepVars"//ReplaceAll[learn]])>0,Print["Warning: Ansatz could not be fixed correctly, too many monomials."]; Abort[];];
-	survivingVarsIndex = "DepVars" // ReplaceAll[learn] // MapApply[Identity];
-	
-	Return[{cmatData[[1]],cmatData[[2]],(*cmatData[[3]]*)survivingVarsIndex,outputNode}];
+Options[FindEliminationMonomials] = {"MonomialOrder" -> Lexicographic, "Modulus" -> Automatic};
+FindEliminationMonomials[ideal_List, elim_List, keep_List, opts : OptionsPattern[]] := Module[
+	{prime, data},
+	If[!validOptionsQ[FindEliminationMonomials, {opts}], Return[$Failed]];
+	prime = OptionValue["Modulus"];
+	If[prime =!= Automatic,
+		prime = SelectFirst[Range[0, FFNAvailablePrimes[] - 1], FFPrimeNo[#] === prime&, $Failed];
+		If[prime === $Failed, Message[FindEliminationMonomials::prime]; Return[$Failed]]
+	];
+	data = eliminationGraph[ideal, elim, keep, {}, prime];
+	If[data === $Failed, Return[$Failed]];
+	FFDeleteGraph[First[data]];
+	Last[data]
 ];
 
-
-BuildEliminationSystems[cmatData_,monomialLists_] := Module[
-	{
-		data
-	},
-	
-	data = Table[BuildEliminationSystem[cmatData,monomiaList],{monomiaList,monomialLists}];
-	Return[Join[data[[1]][[1;;2]],{data[[;;,3]]},{data[[;;,4]]},{monomialLists}]];
+Options[BuildEliminationSystems] = {"MonomialOrder" -> Lexicographic, "ExtraParams" -> {}};
+BuildEliminationSystems[ideal_List, elim_List, keep_List, opts : OptionsPattern[]] := Module[{},
+	If[!validOptionsQ[BuildEliminationSystems, {opts}], Return[$Failed]];
+	eliminationGraph[ideal, elim, keep, OptionValue["ExtraParams"], Automatic]
 ];
 
+ReconstructEliminationSystems::terms = "TakeTerms must be All or one list of valid positive coefficient indices per polynomial. The support lengths are `1`.";
+ReconstructEliminationSystems::factor = "MultiplyOutputBy must be a rational function of the graph parameters `1`.";
+ReconstructEliminationSystems::prime = "FFPrimeNo must be an integer from 0 to `1`.";
+Options[ReconstructEliminationSystems] = {
+	"DeleteGraph" -> True, "PrintDebugInfo" -> 1, "Vector" -> False,
+	"Mod" -> False, "FFPrimeNo" -> 0, "TakeTerms" -> All, "MultiplyOutputBy" -> 1,
+	"NThreads" -> FFNThreads, "Reconstruct" -> True
+};
+ReconstructEliminationSystems[$Failed, ___] := $Failed;
+ReconstructEliminationSystems[{graph_, params_List, indices_List, {node_}, support_List}, OptionsPattern[]] := Module[
+	{terms = OptionValue["TakeTerms"], factor = Together[OptionValue["MultiplyOutputBy"]],
+	 selected = support, positions, count, output = node, take, scale, product, values, rows, rec,
+	 prime = If[OptionValue["Mod"], OptionValue["FFPrimeNo"], 0]},
+	If[!FFAlgQ[graph, node], Message[FF::noalg, graph -> node]; Return[$Failed]];
+	If[!IntegerQ[prime] || !(0 <= prime < FFNAvailablePrimes[]),
+		Message[ReconstructEliminationSystems::prime, FFNAvailablePrimes[] - 1]; Return[$Failed]
+	];
+	If[!SubsetQ[params, Variables[{Numerator[factor], Denominator[factor]}]] ||
+		!PolynomialQ[Numerator[factor], params] || !PolynomialQ[Denominator[factor], params],
+		Message[ReconstructEliminationSystems::factor, params]; Return[$Failed]
+	];
+	If[terms =!= All,
+		If[!ListQ[terms] || Length[terms] =!= Length[support] ||
+			!And @@ MapThread[Function[{row, n}, ListQ[row] && AllTrue[row, IntegerQ[#] && 1 <= # <= n&]],
+				{terms, Length /@ support}],
+			Message[ReconstructEliminationSystems::terms, Length /@ support]; Return[$Failed]
+		];
+		selected = MapThread[Part, {support, terms}];
+		positions = Flatten[MapThread[Part, {indices, terms}]];
+		If[FFAlgTake[graph, take, {node}, {1, #}& /@ positions] =!= True, Return[$Failed]];
+		output = take
+	];
+	count = Total[Length /@ selected];
+	If[factor =!= 1 && count > 0,
+		If[FFAlgRatFunEval[graph, scale, {"in"}, params, ConstantArray[factor, count]] =!= True ||
+			FFAlgMul[graph, product, {output, scale}] =!= True, Return[$Failed]];
+		output = product
+	];
+	If[FFGraphOutput[graph, output] === $Failed, Return[$Failed]];
+	If[!OptionValue["Reconstruct"], Return[eliminationData[graph, params, output, selected]]];
 
-Options[ReconstructEliminationSystems] = {"DeleteGraph"->True,"PrintDebugInfo"->1,"Vector"->False,"Mod"->False,"FFPrimeNo"->0,"TakeTerms"->All,"MultiplyOutputBy"->1,"NThreads"->FFNThreads,"Reconstruct"->True};
-ReconstructEliminationSystems[elimData_, opts : OptionsPattern[]] := Module[
-	{
-		cmatSize,takePattern,outputNodeName,reconstructed,reconstructedProcessed,nonZeroVars,mptTerm,
-		takeOutput,reconstructedList,onePositions,ranges,terms,outputLength,factorNodeName,takeNodeName
-		,
-		Nothing
-	},
-	
-	If[OptionValue["TakeTerms"]===All,
-		terms = elimData[[3]];
-	,
-		If[OptionValue["TakeTerms"]//Flatten//Map[Negative]//Apply[Or],Print["Warning: Negative list index not yet supported"]; Return[$Failed];];
-		terms = Table[-OptionValue["TakeTerms"] // Map[DeleteCases[-1]]//Part[#,i]&//Mod[#,((elimData[[3]]//Map[Length])+1)[[i]]]&,{i,1,elimData[[3]]//Length}] // Plus[#,1]&
-	];
-	takePattern = terms // Table[#[[i]] // Map[{i, #} &], {i, 1, # // Length}]& // Flatten[#,1]&;
-	outputLength = takePattern // Length;
-	
-	mptTerm = OptionValue["MultiplyOutputBy"];
-	If[!SubsetQ[elimData[[2]],mptTerm//Variables],Print["Warning: Multiplying term must be a rational function of the parameters only"];Return[$Failed]];
-	factorNodeName = "mtpby$" // Unique // ToString;
-	FFAlgRatExprEval[elimData[[1]],factorNodeName,{"in"},elimData[[2]],ConstantArray[mptTerm,outputLength]];
-	
-	takeNodeName = "takeOutput$" // Unique // ToString;
-	takeOutput = FFAlgTake[elimData[[1]],takeNodeName,elimData[[4]],takePattern];
-	(*FFGraphOutput[elimData[[1]],takeNodeName];*)
-	
-	outputNodeName = "mtpOutput$" // Unique // ToString;
-	FFAlgMul[elimData[[1]],outputNodeName,{factorNodeName,takeNodeName}];
-	FFGraphOutput[elimData[[1]],outputNodeName];
-	
-	(*do not reconstruct and just return the graph for further processing*)
-	If[!OptionValue["Reconstruct"],
-		Return[{elimData[[1]],elimData[[2]],elimData[[3]],{outputNodeName},elimData[[5]]}]
-	];
-	
-	If[takeOutput == $Failed,
-		Print["Warning: Incorrect term pattern specified"];
-		Return[$Failed];
-	];
-	
-	If[OptionValue["Mod"],
-		reconstructed = FFReconstructFunctionMod[
-			elimData[[1]],elimData[[2]],
-			"MaxDegree"->1000,"MaxPrimes"->200,"PrintDebugInfo"->OptionValue["PrintDebugInfo"],"StartingPrimeNo"->OptionValue["FFPrimeNo"],"NThreads"->OptionValue["NThreads"]
-		];
-	,
-		If[OptionValue["FFPrimeNo"]!=0,Print["Note: FFPrimeNo value will be ignored"]];
-		reconstructed = FFReconstructFunction[
-			elimData[[1]],elimData[[2]],"MaxDegree"->1000,"MaxPrimes"->200,"PrintDebugInfo"->OptionValue["PrintDebugInfo"],"NThreads"->OptionValue["NThreads"]
-		];
-	];
-	If[reconstructed == $Failed, Return[$Failed]];
-	
-	If[OptionValue["TakeTerms"]=!=All,
-		reconstructedList = TakeList[reconstructed,OptionValue["TakeTerms"] // Map[DeleteCases[1]] // Map[Length]];
-		onePositions = OptionValue["TakeTerms"] // Map[Position[#,1]&/*Flatten];
-		ranges = OptionValue["TakeTerms"] // Map[Length] // Map[Range];
-		reconstructedProcessed = Table[
-			ranges[[i]] // ReplaceAll[Join[onePositions[[i]]->mptTerm//Thread,Complement[ranges[[i]],onePositions[[i]]]->reconstructedList[[i]]//Thread]]
-		,
-			{i,1,ranges//Length}
-		];
-		Return[reconstructedProcessed];
-	];
-	reconstructedProcessed = reconstructed // TakeList[#,terms//Map[Length]]& // Map[Reverse] // Map[Join[{mptTerm},#]&];
-	
-	If[OptionValue["DeleteGraph"],FFDeleteGraph[elimData[[1]]//Evaluate]];
-	
-	If[OptionValue["Vector"],
-		Return[reconstructedProcessed];
-	,
-		nonZeroVars = Table[Join[elimData[[5]][[i]][[elimData[[3]][[i]]]],{elimData[[5]][[i]][[-1]]}],{i,1,terms//Length}];
-		Return[nonZeroVars*reconstructedProcessed // MapApply[Plus]];
-	];
+	rec = If[OptionValue["Mod"], FFReconstructFunctionMod, FFReconstructFunction];
+	values = If[count == 0, {}, reconstructCoefficients[graph, output, params, rec,
+		"MaxDegree" -> 1000, "MaxPrimes" -> 200, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
+		"StartingPrimeNo" -> prime,
+		"NThreads" -> OptionValue["NThreads"]]];
+	If[OptionValue["DeleteGraph"], FFDeleteGraph[graph]];
+	If[!ListQ[values] || Length[values] =!= count, Return[$Failed]];
+	rows = TakeList[values, Length /@ selected];
+	If[terms =!= All || OptionValue["Vector"], rows, MapThread[Dot, {rows, selected}]]
 ];

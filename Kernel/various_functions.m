@@ -1,119 +1,79 @@
 (* ::Package:: *)
 
-(* ::Title:: *)
-(*Miscellaneous and Helper Functions*)
-
-
-(*finding irreducible monomials for a system of equations*)
-(*code adapted from "Genealogical Constraints from Master Integral Counting" by G. Crisanti, L. Lippstreu, A. J. McLeod and M. Polackova, to appear soon*)
-
-primeList = Range[201]-1//Map[FFPrimeNo];
-
-(*coordinate wise divisibility test for exponent vectors*)
-dividesQ[e_,m_]:=And@@Thread[m>=e];
-
-Options[FindIrreducibleMonomials] = {"MonomialOrder" -> DegreeReverseLexicographic,"Sort"->False};
-FindIrreducibleMonomials[polySystem_,vars1_,OptionsPattern[]]:=Module[
-	{
-		ord,params,paramsNsub,gb,leadingexps,lt,n,pure,bounds,todo,seen=<||>,res={},v,vv,i,prime,vars
-	},
-
-	ord = OptionValue["MonomialOrder"];
-
-	If[OptionValue["Sort"],
-		Print["Warning: sorting monomials. Please use the new ordering provided as the second output of this function along with the found irreducible monomials"];
-		vars = GroebnerBasis`DistributedTermsList[polySystem,vars1,MonomialOrder->OptionValue["MonomialOrder"],CoefficientDomain->RationalFunctions,Sort->True]//Last;
-		,
-		vars = vars1;
-	];
-	
-	gb = LeadingMonomials[polySystem,vars,MonomialOrder->ToString[ord]];
-	
-	lt = MonomialList[gb, vars, ord][[;;, 1]] // Map[Exponent[#, vars]&];
-	n = Length[vars];
-	
-	pure=Table[Select[lt,#[[i]]>0&&Total[Drop[#,{i}]]==0&],{i,n}];
-	
-	(*check if unit ideal*)
-	If[MemberQ[lt,ConstantArray[0,n]],Return[If[OptionValue["Sort"],{{},vars},{}]]];
-	(*check if non zero dimensional ideal*)
-	If[!And@@Table[AnyTrue[lt,#[[i]]>0&&Total[Drop[#,{i}]]==0&],{i,n}],Return[If[OptionValue["Sort"],{\[Infinity],vars},\[Infinity]]]];
-	
-	(*coordinate bounds on dimensions: minimal pure powers - 1*)
-	bounds=(Min/@MapThread[#1[[All,#2]]&,{pure,Range[n]}])-1;
-	
-	todo={ConstantArray[0,n]};
-	
-	(*breadth first staircase walk*)
-	While[todo=!={},
-		v=First@todo;
-		todo=Rest@todo;
-		If[!KeyExistsQ[seen,v],
-			seen[v]=True;
-			If[NoneTrue[lt,dividesQ[#,v]&],
-				AppendTo[res,Times@@(vars^v)];
-				Do[
-					If[v[[i]]<bounds[[i]],
-						vv=ReplacePart[v,i->v[[i]]+1];
-						todo=Append[todo,vv]]
-					,{i,n}
-				]
-			];
-		];
-	];
-	If[OptionValue["Sort"],
-		Return[{MonomialList[Plus@@res,vars,ord]//DeleteCases[0],vars}];
-	,
-		Return[MonomialList[Plus@@res,vars,ord]//DeleteCases[0]];
-	];
+(* Shared FiniteFlow32 graph and order conventions. *)
+SPQRGraph::order = "`1` requires \"MonomialOrder\" -> DegreeReverseLexicographic. FiniteFlow32 does not support `2`.";
+validOptionsQ[function_, options_List] := Module[{order},
+    If[AnyTrue[Keys[Flatten[options]], Options[function, #] === {} &], Return[False]];
+    order = OptionValue[function, options, "MonomialOrder"];
+    If[order === DegreeReverseLexicographic || order === "DegreeReverseLexicographic",
+        True,
+        Message[SPQRGraph::order, function, order]; False
+    ]
 ];
 
-
-(*finds the monomials appearing inside each polynomial of an eliminated Groebner Basis*)
-Options[FindEliminationMonomials] = {"Modulus"->Automatic};
-FindEliminationMonomials[polySystem_,varsToElim_,varsToKeep_,OptionsPattern[]] := Module[
-	{
-		prime,params,paramsNsub,gb,monomialCoordinates,monomials,
-		Nothing
-	},
-
-	prime = RandomSample[primeList,1][[1]];
-	If[OptionValue["Modulus"]=!=Automatic,prime = OptionValue["Modulus"]];
-
-	(*numerical substitution of the parameters*)
-	params = Complement[polySystem // Variables,Union[varsToElim,varsToKeep]];
-	paramsNsub = Thread[params->(RandomInteger[{1,10^8+(params//Length)},params//Length]//Map[Prime])];
-
-	gb = GroebnerBasis[polySystem // ReplaceAll[paramsNsub],varsToKeep,varsToElim,CoefficientDomain->RationalFunctions,Modulus->prime];
-	If[Length[gb]==0,Return[{}]];
-
-	monomialCoordinates = gb // MonomialList[#,varsToKeep]& // CoefficientRules[#,varsToKeep]& // Part[#,All,All,All,1]& // Flatten[#,{{1},{2,3}}]&;
-	monomials=monomialCoordinates // Map[Power[varsToKeep,#]&,#,{2}]& // Map[Apply[Times],#,{2}]&;
-
-	Return[monomials];
+(* Include symbols of rational coefficients, including those in denominators.
+   Reconstruction also needs input coordinates for constant systems. *)
+systemParameters[polys_, vars_, extra_List : {}] := Module[{params},
+    params = DeleteDuplicates[Join[Complement[Variables[polys], vars], extra]];
+    While[Length[params] < 2, AppendTo[params, Unique[extraparam]]];
+    params
 ];
 
+newGraph[params_List] := Module[{graph = ToString[Unique[SPQRGraph]]},
+    If[FFNewGraph[graph, "in", params] =!= True, FFDeleteGraph[graph]; Return[$Failed]];
+    graph
+];
 
+(* A specialization can change the support learned by a GB or division node.
+   FiniteFlow32 rejects such samples. If reconstruction runs out of points,
+   changing the graph output clears its sample cache without relearning nodes. *)
+SPQRGraph::recon = "FiniteFlow32 could not reconstruct graph `1` (result `2`).";
+reconstructCoefficients[graph_, node_, params_, algorithm_, opts___Rule] := Module[
+    {values, rejected = False},
+    Quiet[Check[values = algorithm[graph, params, opts], rejected = True, FF::logerr], FF::logerr];
+    If[!ListQ[values] && (rejected || values === FFMissingPoints),
+        If[FFGraphOutput[graph, "in"] === $Failed || FFGraphOutput[graph, node] === $Failed,
+            Return[$Failed]];
+        values = algorithm[graph, params, "MaxSingularPoints" -> 2, "NThreads" -> 1,
+            Sequence @@ DeleteCases[{opts}, "NThreads" -> _]]
+    ];
+    If[ListQ[values], values, Message[SPQRGraph::recon, graph, values]; $Failed]
+];
+
+(* DistributedTermsList chooses a variable permutation without computing a basis. *)
 Options[SortVariables] = {"MonomialOrder" -> Lexicographic};
-SortVariables[polySystem_,vars1_,OptionsPattern[]]:=Module[
-	{
-		ord,prime,params,paramsNsub,vars
-	},
-
-	ord = OptionValue["MonomialOrder"];
-	
-	(*numerical substitution of the parameters*)
-	params = Complement[polySystem // Variables,vars1];
-	paramsNsub = Thread[params->(RandomInteger[{1,10^8+(params//Length)},params//Length]//Map[Prime])];
-	
-	vars = GroebnerBasis`DistributedTermsList[polySystem // ReplaceAll[paramsNsub],vars1,MonomialOrder->OptionValue["MonomialOrder"],CoefficientDomain->RationalFunctions,Sort->True]//Last;
-	
-	Return[vars];
+SortVariables[ideal_List, vars_List, opts : OptionsPattern[]] := Module[{},
+    If[!validOptionsQ[SortVariables, {opts}], Return[$Failed]];
+    Last[GroebnerBasis`DistributedTermsList[ideal, vars, MonomialOrder -> DegreeReverseLexicographic,
+        CoefficientDomain -> RationalFunctions, Sort -> True]]
 ];
 
+(* Enumerate the staircase of a zero-dimensional leading ideal. *)
+standardMonomials[leading_List, vars_List] := Module[
+    {n = Length[vars], exps, frontier, result = {}, units, standardQ},
+    If[MemberQ[leading, 1], Return[{}]];
+    If[vars === {}, Return[{1}]];
+    exps = Exponent[#, vars]& /@ leading;
+    units = IdentityMatrix[n];
+    If[!AllTrue[units, Function[e, AnyTrue[exps, # === Total[#] e &]]],
+        Return[Infinity]];
+    standardQ[v_] := NoneTrue[exps, And @@ Thread[v >= #] &];
+    frontier = {ConstantArray[0, n]};
+    While[frontier =!= {},
+        result = Join[result, frontier];
+        frontier = Select[DeleteDuplicates[Flatten[Table[v + e, {v, frontier}, {e, units}], 1]], standardQ];
+    ];
+    MonomialList[Total[(Times @@ (vars^#))& /@ result], vars, DegreeReverseLexicographic]
+];
 
-printDebug[string_,debugWeight_,debugWeightThreshold_]:= If[debugWeight>=debugWeightThreshold,WriteString[$Output,string]];
-
-
-rationalQ[x_Rational]:=True
-rationalQ[x_]:=IntegerQ[x]
+Options[FindIrreducibleMonomials] = {"MonomialOrder" -> Lexicographic, "Sort" -> False};
+FindIrreducibleMonomials[ideal_List, variables_List, opts : OptionsPattern[]] := Module[
+    {sort, vars, support, basis},
+    If[!validOptionsQ[FindIrreducibleMonomials, {opts}], Return[$Failed]];
+    sort = OptionValue["Sort"];
+    vars = If[sort, SortVariables[ideal, variables, "MonomialOrder" -> DegreeReverseLexicographic], variables];
+    support = FindEliminationMonomials[ideal, {}, vars, "MonomialOrder" -> DegreeReverseLexicographic];
+    If[!ListQ[support], Return[$Failed]];
+    basis = standardMonomials[First /@ support, vars];
+    If[sort, {basis, vars}, basis]
+];
