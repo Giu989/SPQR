@@ -1,22 +1,39 @@
 (* ::Package:: *)
 
-BuildCompanionMatrices::basis = "Expected a finite, nonempty list of standard monomials containing 1, consistent with the ideal and variable order.";
+BuildCompanionMatrices::basis = "Expected a nonempty finite basis of standard monomials consistent with the ideal and variable order.";
+BuildCompanionMatrices::irreds = "The positional irreds argument is deprecated and ignored. The basis is determined by msolve and returned in part 3 of the result.";
 Options[BuildCompanionMatrices] = {"MonomialOrder" -> Lexicographic, "PrintDebugInfo" -> 0, "ExtraParams" -> {}};
-BuildCompanionMatrices[ideal_List, vars_List, basis_, opts : OptionsPattern[]] := Module[
-    {targets, contents, system, graph, learned, nodes, n, columns, basisRows, checks, rows, patterns},
+
+(* Distinguish an old positional basis from options supplied as a list. *)
+legacyBasisQ[expr_] := expr === {} || !OptionQ[expr];
+
+BuildCompanionMatrices[ideal_List, vars_List, _?legacyBasisQ, opts : OptionsPattern[]] := (
+    Message[BuildCompanionMatrices::irreds];
+    BuildCompanionMatrices[ideal, vars, opts]
+);
+BuildCompanionMatrices[ideal_List, vars_List, opts : OptionsPattern[]] := Module[{},
     If[!validOptionsQ[BuildCompanionMatrices, {opts}], Return[$Failed]];
-    If[!ListQ[basis] || !MemberQ[basis, 1] || !DuplicateFreeQ[basis],
+    polynomialMatrices[vars, ideal, vars, OptionValue["ExtraParams"], OptionValue["PrintDebugInfo"]]
+];
+
+(* Each block consists of NF(t b) for b in the msolve basis. Include the
+   basis and its border even if the requested targets are all constants.
+   A new standard monomial on the border fails PolyDiv's support check. *)
+polynomialMatrices[polys_, ideal_, vars_, extra_, debug_] := Module[
+    {basis, blocks, contents, targets, system, graph, learned, n, columns, rowIndex,
+     checks, indices, nodes, result},
+    basis = FindIrreducibleMonomials[ideal, vars, "MonomialOrder" -> DegreeReverseLexicographic];
+    If[basis === $Failed, Return[$Failed]];
+    If[vars === {} || !ListQ[basis] || basis === {},
         Message[BuildCompanionMatrices::basis]; Return[$Failed]];
-    (* Every nonconstant standard monomial occurs as a variable times a
-       standard monomial. Include 1 explicitly for ideals such as <x^2,y^2>. *)
-    targets = Append[Flatten[Outer[Times, vars, basis]], 1];
-    (* If a parameter factor kills a whole generator, msolve can stall
-       before returning normal forms. Extra constant targets make the
-       coefficient node reject those points before calling msolve. *)
-    contents = DeleteDuplicates[FactorTermsList[Numerator[Together[#]], vars][[2]] & /@ ideal];
-    targets = Join[targets, 1 / Select[contents, !NumberQ[#] &]];
+    blocks = Table[Expand[t #] & /@ basis, {t, polys}];
+    (* Reject a vanishing generator factor in the coefficient node, before
+       calling msolve. Share rows between products and guards. *)
+    contents = FactorTermsList[Numerator[Together[#]], vars][[2]] & /@ ideal;
+    targets = DeleteDuplicates[Join[Flatten[blocks, 1], basis,
+        Flatten[Outer[Times, vars, basis]], 1 / Select[contents, !NumberQ[#] &]]];
     system = BuildPolynomialSystem[targets, ideal, vars, "MonomialOrder" -> DegreeReverseLexicographic,
-        "ExtraParams" -> OptionValue["ExtraParams"], "PrintDebugInfo" -> OptionValue["PrintDebugInfo"]];
+        "ExtraParams" -> extra, "PrintDebugInfo" -> debug];
     If[system === $Failed, Return[$Failed]];
     graph = First[system];
     learned = divisionBasis[system];
@@ -24,18 +41,21 @@ BuildCompanionMatrices[ideal_List, vars_List, basis_, opts : OptionsPattern[]] :
         FFDeleteGraph[graph]; Message[BuildCompanionMatrices::basis]; Return[$Failed]];
     n = Length[basis];
     columns = Lookup[AssociationThread[learned -> Range[n]], basis];
-    (* Each basis monomial b is already a target. Its coefficient in NF(b)
-       is 1 if it is still standard, 0 otherwise. Inverting just these slots
-       rejects dimension drops without rejecting zero matrix entries.
-       Any new standard monomial on the border is rejected by PolyDiv. *)
-    basisRows = Lookup[AssociationThread[targets -> Range[Length[targets]]], basis];
-    checks = {#, -1} & /@ ((basisRows - 1) n + columns);
+    rowIndex = AssociationThread[targets -> Range[Length[targets]]];
+    (* NF(b) has coefficient 1 at b while b is standard and 0 otherwise.
+       Invert just these entries to detect dimension loss or a basis change. *)
+    checks = {#, -1} & /@ ((Lookup[rowIndex, basis] - 1) n + columns);
     If[FFAlgNodePowerMod[graph, "basisCheck", "division", checks] =!= True,
         FFDeleteGraph[graph]; Return[$Failed]];
-    rows = Partition[Range[Length[vars] n^2], n][[All, columns]];
-    patterns = Partition[{1, #}& /@ Flatten[rows], n^2];
-    nodes = Table[ToString[Unique["companion$"]], Length[vars]];
-    If[!And @@ MapThread[FFAlgTake[graph, #1, {"division", "basisCheck"}, #2] === True &, {nodes, patterns}] ||
-       FFGraphOutput[graph, Last[nodes]] === $Failed, FFDeleteGraph[graph]; Return[$Failed]];
-    {graph, system[[2]], basis, nodes, vars}
+    result = Catch[
+        nodes = Table[
+            indices = Flatten[Outer[Plus, (Lookup[rowIndex, block] - 1) n, columns]];
+            matrixNode[graph, FFAlgTake, {"division", "basisCheck"}, {1, #} & /@ indices],
+            {block, blocks}];
+        matrixOutput[graph, If[nodes === {}, "basisCheck", Last[nodes]]];
+        {graph, system[[2]], basis, nodes, vars},
+        matrixFailure
+    ];
+    If[result === $Failed, FFDeleteGraph[graph]];
+    result
 ];

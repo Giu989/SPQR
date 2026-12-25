@@ -19,6 +19,32 @@ matrixOutput[graph_, node_] := If[FFGraphOutput[graph, node] === $Failed,
 BuildTargetCompanionMatrices::singular = "A denominator is not invertible in the quotient ring.";
 BuildTargetCompanionMatrices::params = "The target parameters `1` are missing. Pass \"ExtraParams\" -> `1` to BuildCompanionMatrices.";
 BuildTargetCompanionMatrices::target = "Expected a rational function of the variables and parameters, received `1`.";
+BuildTargetCompanionMatrices::irreds = BuildCompanionMatrices::irreds;
+Options[BuildTargetCompanionMatrices] = Options[BuildCompanionMatrices];
+
+BuildTargetCompanionMatrices[targets_List, ideal_List, vars_List, _?legacyBasisQ, opts : OptionsPattern[]] := (
+	Message[BuildTargetCompanionMatrices::irreds];
+	BuildTargetCompanionMatrices[targets, ideal, vars, opts]
+);
+BuildTargetCompanionMatrices[targets_List, ideal_List, vars_List, opts : OptionsPattern[]] := Module[
+	{extra = OptionValue["ExtraParams"], debug = OptionValue["PrintDebugInfo"], polys, known, data, result},
+	If[!validOptionsQ[BuildTargetCompanionMatrices, {opts}], Return[$Failed]];
+	polys = Select[targets, PolynomialQ[#, vars] &];
+	If[Length[polys] == Length[targets],
+		Return[polynomialMatrices[polys, ideal, vars, extra, debug]]];
+
+	(* Quotient denominators require a checked inverse. In a mixed batch,
+	   get the variable matrices and all polynomial targets in one division
+	   and seed the existing expression builder with both sets of nodes. *)
+	If[!ListQ[extra], Message[BuildPolynomialSystem::input]; Return[$Failed]];
+	known = DeleteDuplicates[Join[vars, polys]];
+	extra = Join[Complement[Variables[targets], vars], extra];
+	data = polynomialMatrices[known, ideal, vars, extra, debug];
+	If[data === $Failed, Return[$Failed]];
+	result = matrixExpressions[targets, data, known];
+	If[result === $Failed, FFDeleteGraph[First[data]]];
+	result
+];
 
 (* Solve A x - y = 0 for x. The learned row order may differ from the
    variable order, so put the rows of the inverse back in basis order. *)
@@ -48,17 +74,20 @@ inverseMatrixNode[graph_, input_, minusIdentity_, n_] := Module[
 
 
 BuildTargetCompanionMatrices[_, $Failed] := $Failed;
-BuildTargetCompanionMatrices[targets_List, {graph_, params_List, basis_List, nodes_List, vars_List}] := Module[
+BuildTargetCompanionMatrices[targets_List, data : {_, _List, _List, _List, vars_List}] :=
+	matrixExpressions[targets, data, vars];
+
+matrixExpressions[targets_, {graph_, params_, basis_, nodes_, vars_}, known_] := Module[
 	{extra, n = Length[basis], build, multiply, power, outputs, variablePattern, diagonal, checkedInput},
 	extra = Complement[Variables[targets], vars, params];
 	If[extra =!= {}, Message[BuildTargetCompanionMatrices::params, extra]; Return[$Failed]];
-	If[Length[nodes] =!= Length[vars] || n == 0, Return[$Failed]];
+	If[Length[nodes] =!= Length[known] || n == 0, Return[$Failed]];
 
 	(* Cache common subexpressions within this graph only. Scalars act as
 	   multiples of the identity. Matrix powers use repeated squaring. *)
 	variablePattern = Alternatives @@ vars;
 	diagonal = Flatten[IdentityMatrix[n]];
-	MapThread[(build[#1] = #2) &, {vars, nodes}];
+	MapThread[(build[#1] = #2) &, {known, nodes}];
 	(* Scalar matrices also depend on the dimension of the quotient. Keep
 	   a checked companion node upstream even for a constant target. *)
 	checkedInput := checkedInput = matrixNode[graph, FFAlgTake, {"in", First[nodes]},

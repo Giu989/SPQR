@@ -4,8 +4,37 @@ A package for polynomial reduction and elimination theory over finite fields. It
 
 ## Setting up SP$`\mathbb{Q}`$R
 ### Dependencies
-SP$`\mathbb{Q}`$R depends on ``FiniteFlow``, which can be found [here](https://github.com/peraro/finiteflow).
+The `msolve` branch uses [FiniteFlow32](https://github.com/Giu989/finiteflow32) and the `msolve` executable. Follow the [FiniteFlow32 setup instructions](https://github.com/Giu989/finiteflow32/blob/main/INSTALL.md) to make both available to the Wolfram kernel.
 Mathematica 13.1+ is required for SP$`\mathbb{Q}`$R to function correctly.
+
+### Companion matrices on the msolve branch
+
+To try the current source, start a fresh kernel in the checkout root. The msolve backend requires an explicit degree reverse lexicographic order.
+
+```wolfram
+Get[FileNameJoin[{Directory[], "Kernel", "SPQR.wl"}]];
+order = "MonomialOrder" -> DegreeReverseLexicographic;
+ideal = {x^2 - a};
+vars = {x};
+
+system = BuildTargetCompanionMatrices[{x, x^3 + b}, ideal, vars, order];
+system[[3]]  (* {x, 1} *)
+ReconstructTargetCompanionMatrices[system, "cmat" -> True]
+(* {{{0, a}, {1, 0}}, {{b, a^2}, {a, b}}} *)
+```
+
+The direct form reduces all polynomial targets times the basis monomials in one division. A denominator involving a ring variable requires an invertible multiplication matrix. Parameters that occur only in the targets are included automatically.
+
+To reuse the variable matrices for further calculations, declare any additional parameters when building the graph.
+
+```wolfram
+cmats = BuildCompanionMatrices[ideal, vars, order, "ExtraParams" -> {b}];
+system = BuildTargetCompanionMatrices[{x, x^3 + b}, cmats];
+ReconstructTargetCompanionMatrices[system]  (* {x, a x + b} *)
+```
+
+Both builders return `{graph, params, basis, nodes, vars}`. Row `i` gives the coefficients of the product with `basis[[i]]`, reduced modulo the ideal. msolve determines the basis. A positional `irreds` argument is ignored with a warning, so read the order from the returned basis. The graph rejects samples that change the basis or cancel a common parameter factor of a generator. Reconstruction deletes the graph by default. Use `"DeleteGraph" -> False` to keep it for another calculation.
+
 ### Automatic Installation
 To install, open a Mathematica window and run the command
 ```wolfram
