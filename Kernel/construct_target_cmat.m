@@ -49,7 +49,7 @@ inverseMatrixNode[graph_, input_, minusIdentity_, n_] := Module[
 
 BuildTargetCompanionMatrices[_, $Failed] := $Failed;
 BuildTargetCompanionMatrices[targets_List, {graph_, params_List, basis_List, nodes_List, vars_List}] := Module[
-	{extra, n = Length[basis], build, multiply, power, outputs, variablePattern, diagonal},
+	{extra, n = Length[basis], build, multiply, power, outputs, variablePattern, diagonal, checkedInput},
 	extra = Complement[Variables[targets], vars, params];
 	If[extra =!= {}, Message[BuildTargetCompanionMatrices::params, extra]; Return[$Failed]];
 	If[Length[nodes] =!= Length[vars] || n == 0, Return[$Failed]];
@@ -59,6 +59,10 @@ BuildTargetCompanionMatrices[targets_List, {graph_, params_List, basis_List, nod
 	variablePattern = Alternatives @@ vars;
 	diagonal = Flatten[IdentityMatrix[n]];
 	MapThread[(build[#1] = #2) &, {vars, nodes}];
+	(* Scalar matrices also depend on the dimension of the quotient. Keep
+	   a checked companion node upstream even for a constant target. *)
+	checkedInput := checkedInput = matrixNode[graph, FFAlgTake, {"in", First[nodes]},
+		{1, #} & /@ Range[Length[params]]];
 	multiply[left_, right_] := matrixNode[graph, FFAlgMatMul, {left, right}, n, n, n];
 	power[node_, 1] := node;
 	power[node_, k_Integer] := power[node, k] = Module[{half, square},
@@ -68,7 +72,7 @@ BuildTargetCompanionMatrices[targets_List, {graph_, params_List, basis_List, nod
 	];
 	build[expr_] := build[expr] = Which[
 		FreeQ[expr, variablePattern],
-			matrixNode[graph, FFAlgRatExprEval, {"in"}, params, expr diagonal],
+			matrixNode[graph, FFAlgRatExprEval, {checkedInput}, params, expr diagonal],
 		Head[expr] === Plus,
 			matrixNode[graph, FFAlgAdd, build /@ (List @@ expr)],
 		Head[expr] === Times,

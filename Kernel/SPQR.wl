@@ -3,10 +3,10 @@
 BeginPackage["SPQR`",{"FiniteFlow32`"}];
 
 
-FindIrreducibleMonomials::usage = "FindIrreducibleMonomials[ideal, vars] gives the standard monomials of a finite-dimensional quotient, or Infinity for a positive-dimensional ideal. Pass \"MonomialOrder\" -> DegreeReverseLexicographic.";
+FindIrreducibleMonomials::usage = "FindIrreducibleMonomials[ideal, vars] gives the standard monomials of a finite-dimensional quotient, or Infinity for a positive-dimensional ideal. It uses FiniteFlow32's LeadingMonomials helper, which requires the msolve executable. Pass \"MonomialOrder\" -> DegreeReverseLexicographic.";
 BuildPolynomialSystem::usage = "BuildPolynomialSystem[targets, ideal, vars] builds a FiniteFlow32 polynomial division graph. Use \"EliminateVariables\" -> {x, ...} to reduce targets in the retained variables modulo the elimination ideal. Pass \"MonomialOrder\" -> DegreeReverseLexicographic.";
 ReconstructPolynomialRemainder::usage = "ReconstructPolynomialRemainder[system] Reconstructs the remainder of a set of polynomials. system should be the output of BuildPolynomialSystem";
-BuildCompanionMatrices::usage = "BuildCompanionMatrices[ideal, vars, irreds] builds the multiplication matrices for vars on the ordered basis irreds. Pass \"MonomialOrder\" -> DegreeReverseLexicographic.";
+BuildCompanionMatrices::usage = "BuildCompanionMatrices[ideal, vars, irreds] builds the multiplication matrices for vars on the ordered basis irreds. The graph rejects samples where the standard monomial basis changes or a common parameter factor of a generator vanishes. Pass \"MonomialOrder\" -> DegreeReverseLexicographic.";
 BuildTargetCompanionMatrices::usage = "BuildTargetCompanionMatrices[targets,cmatsystem] Builds companion matrices for given target polynomials. cmatsystem should be the output of BuildCompanionMatrices";
 ReconstructTargetCompanionMatrices::usage = "ReconstructTargetCompanionMatrices[targetcmatsystem] Reconstructs the remainder of rational functions encoded in the companion matrices. targetcmatsystem should be the output of BuildTargetCompanionMatrices or BuildCompanionMatrices";
 BuildCharacteristicPolynomials::usage = "BuildCharacteristicPolynomials[targetcmatsystem] Builds the characteristic polynomials for each companion matrix in targetcmatsystem\n" <> "BuildCharacteristicPolynomials[targetcmatsystem,indexlist] builds the characteristic polynomials of the matrices indexed in indexlist";

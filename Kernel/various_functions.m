@@ -68,12 +68,22 @@ standardMonomials[leading_List, vars_List] := Module[
 
 Options[FindIrreducibleMonomials] = {"MonomialOrder" -> Lexicographic, "Sort" -> False};
 FindIrreducibleMonomials[ideal_List, variables_List, opts : OptionsPattern[]] := Module[
-    {sort, vars, support, basis},
+    {sort, vars, generators, leading, basis},
     If[!validOptionsQ[FindIrreducibleMonomials, {opts}], Return[$Failed]];
+    If[!MatchQ[variables, {___Symbol}] || !DuplicateFreeQ[variables],
+        Message[BuildEliminationSystems::vars]; Return[$Failed]];
     sort = OptionValue["Sort"];
     vars = If[sort, SortVariables[ideal, variables, "MonomialOrder" -> DegreeReverseLexicographic], variables];
-    support = FindEliminationMonomials[ideal, {}, vars, "MonomialOrder" -> DegreeReverseLexicographic];
-    If[!ListQ[support], Return[$Failed]];
-    basis = standardMonomials[First /@ support, vars];
+    (* LeadingMonomials requires generators and variables. In a ring with
+       no variables, any nonzero generator is a unit. *)
+    generators = DeleteCases[Together /@ ideal, 0];
+    leading = Which[
+        generators === {}, {},
+        vars === {}, {1},
+        True, FiniteFlow32`LeadingMonomials[generators, vars,
+            MonomialOrder -> "DegreeReverseLexicographic"]
+    ];
+    If[!ListQ[leading], Return[$Failed]];
+    basis = standardMonomials[leading, vars];
     If[sort, {basis, vars}, basis]
 ];
