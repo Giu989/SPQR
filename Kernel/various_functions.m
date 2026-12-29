@@ -31,15 +31,23 @@ newGraph[params_List] := Module[{graph = ToString[Unique[SPQRGraph]]},
    changing the graph output clears its sample cache without relearning nodes. *)
 SPQRGraph::recon = "FiniteFlow32 could not reconstruct graph `1` (result `2`).";
 reconstructCoefficients[graph_, node_, params_, algorithm_, opts___Rule] := Module[
-    {options = DeleteCases[{opts}, "Tracing" -> _], mode = "Tracing" /. {opts} /. "Tracing" -> Automatic},
-    withTracing[graph, node, params, mode, Function[Null,
-        reconstructAttempt[graph, node, params, algorithm, options]]]
+    {options = DeleteCases[{opts}, "Tracing" -> _], mode = Lookup[Association[opts], "Tracing", Automatic]},
+    If[mode === Automatic, Return[reconstructAttempt[graph, node, params, algorithm, options]]];
+    If[!validTracingQ[mode], Return[$Failed]];
+    (* FF32 handles learning and cache invalidation. Restore the per-node
+       defaults even if reconstruction fails or is aborted. *)
+    Internal`WithLocalSettings[
+        Null,
+        If[FFSetTracing[graph, mode] === True,
+            reconstructAttempt[graph, node, params, algorithm, options], $Failed],
+        FFSetTracing[graph, Automatic]
+    ]
 ];
 reconstructAttempt[graph_, node_, params_, algorithm_, options_List] := Module[
     {values, rejected = False},
     Quiet[Check[values = algorithm[graph, params, Sequence @@ options], rejected = True, FF::logerr], FF::logerr];
     If[!ListQ[values] && (rejected || values === FFMissingPoints),
-        If[!resetOutput[graph, node],
+        If[FFGraphOutput[graph, "in"] === $Failed || FFGraphOutput[graph, node] === $Failed,
             Return[$Failed]];
         values = algorithm[graph, params, "MaxSingularPoints" -> 2, "NThreads" -> 1,
             Sequence @@ DeleteCases[options, "NThreads" -> _]]

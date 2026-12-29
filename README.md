@@ -4,13 +4,15 @@ A package for polynomial reduction and elimination theory over finite fields. It
 
 ## Reusing Gröbner basis computations
 
-Use the [Tracer branch of FiniteFlow32](https://github.com/Giu989/finiteflow32/tree/Tracer) with this branch of SPQR. After installing FiniteFlow32, start a fresh kernel and load this source checkout as shown below. Run `WolframKernel -noprompt -script scripts/test_tracing.wl` from the checkout root to test trace reuse and fallback with the installed worker.
+Use the [Tracer branch of FiniteFlow32](https://github.com/Giu989/finiteflow32/tree/Tracer) with this branch of SPQR. After installing FiniteFlow32, start a fresh kernel and load this source checkout as shown below. Run `WolframKernel -noprompt -script scripts/test_tracing.wl` from the checkout root to test native learning, trace reuse and reconstruction overrides with the installed worker.
 
 The graph builders `BuildPolynomialSystem`, `BuildEliminationSystems`, `BuildCompanionMatrices` and `BuildTargetCompanionMatrices` default to `"Tracing" -> True`. `FindEliminationMonomials` accepts the same setting. Use `"Tracing" -> False` when building a graph to request a fresh msolve calculation at every sample, including the initial learning evaluations. Block elimination and other unsupported modes use fresh solves. The persistent worker needs one msolve thread per process for replay.
 
+FiniteFlow32 learns and validates each supported F4 trace during `FFGroebnerLearn` or `FFPolyDivLearn`. It evaluates independent parameter values in three additional prime fields and stores the validated trace on the node. Parallel workers and replacement workers can reuse it. Each replay uses fresh coefficients and checks the result at that point. All these operations take place in finite fields.
+
 Both companion builders use the existing independent `FindIrreducibleMonomials` call to obtain the complete ordered basis. They pass its exponent vectors to the division node as `"StandardMonomials"`. They still check the basis and border at each sample. Direct polynomial division can also take `"StandardMonomials" -> {{e1, e2, ...}, ...}` in the input variable order. Without a supplied staircase the worker can derive one from its first basis.
 
-`ReconstructPolynomialRemainder`, `ReconstructEliminationSystems`, `ReconstructTargetCompanionMatrices` and `ReconstructCharacteristicPolynomials` inherit the graph's setting by default (`"Tracing" -> Automatic`). An explicit Boolean overrides the graph for that reconstruction and clears previously sampled values when switching modes. A retained graph reverts to its original node settings afterwards.
+`ReconstructPolynomialRemainder`, `ReconstructEliminationSystems`, `ReconstructTargetCompanionMatrices` and `ReconstructCharacteristicPolynomials` inherit the graph's setting by default (`"Tracing" -> Automatic`). An explicit Boolean overrides the graph for that reconstruction and clears previously sampled values when switching modes. If the graph was built with tracing disabled, enabling it for the first time triggers native learning and validation. A retained graph reverts to its original node settings afterwards.
 
 `SPQRDet` forwards the same option to characteristic polynomial reconstruction. Its determinant graph contains no Gröbner or division node, so neither setting requires msolve calls or probes.
 
@@ -25,9 +27,9 @@ fresh === traced === {a b}
 (* True *)
 ```
 
-### Using probe samples
+### Evaluating extra points
 
-Before traced reconstruction SPQR evaluates the current output at independent random points in three additional prime fields. To use these results in a custom calculation, select the desired graph output and call `SPQRTraceProbes` yourself. Each returned triple contains the FiniteFlow32 prime index, the point in `sys[[2]]` parameter order and the full output vector. These samples are available to your code. They are separate from FiniteFlow32's internal reconstruction cache.
+SPQR does not schedule probes during reconstruction. `SPQRTraceProbes[sys]` returns `{}` without evaluating the graph. The optional two-argument form evaluates the currently selected graph output at the supplied points. Each result contains the FiniteFlow32 prime index, the point in `sys[[2]]` parameter order reduced modulo that prime and the full output vector. These are additional calls and do not retrieve the internal validation samples.
 
 ```wolfram
 sys = BuildTargetCompanionMatrices[{x}, ideal, {x, y}, order];
@@ -39,9 +41,9 @@ SPQRTraceProbes[sys]
 FFDeleteGraph[First[sys]];
 ```
 
-Omit the second argument for automatic sampling. Explicit points must use distinct positive prime indices. Extra fields may be supplied in case of rejected samples. Failed evaluations do not count. Automatic sampling retries with new points and fields, then falls back to fresh solves if it cannot collect enough valid probes. Untraced graphs and systems already probed by this helper return `{}`. Direct `FFGraphEvaluate` calls outside the helper are invisible to its bookkeeping.
+Use distinct positive prime indices. The helper returns successful evaluations in input order and skips rejected points. Repeating an explicit request evaluates the points again.
 
-The helper records successful evaluations per graph. Worker-local traces have their own lifetime and may need to be learned again after eviction, worker replacement or parallel dispatch. The checks are safeguards for generic sampling. They do not prove that every possible specialization has the same Gröbner basis structure. For an independent check, compare with a fresh reconstruction using `"Tracing" -> False`.
+The trace checks are probabilistic safeguards for generic sampling. For an independent check, compare with a fresh reconstruction using `"Tracing" -> False`.
 
 ## Setting up SP$`\mathbb{Q}`$R
 ### Dependencies

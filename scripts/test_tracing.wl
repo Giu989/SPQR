@@ -23,6 +23,8 @@ stages[] := Flatten[StringCases[Import[log, "Lines"], "stage=" ~~ (s : Except[" 
 mark[] := (before = Length[stages[]]);
 new[] := Drop[stages[], before];
 only[stage_] := With[{s = new[]}, s =!= {} && Union[s] === {stage}];
+learned = {"learn", "provisional", "probe", "probe", "ready"};
+enabledDuringReconstruction[] := MatchQ[new[], {"learn", "probe", "probe", "ready", "apply"..}];
 
 ideal = {x^2 + a y, x y + b};
 vars = {x, y};
@@ -47,21 +49,28 @@ check["determinant needs no msolve probes", new[] === {} && FFAllAlgs[] === {}];
 mark[];
 wrong = Block[{SPQR`FindIrreducibleMonomials = Function[Null, {x^2,x,1}]},
     Quiet[BuildTargetCompanionMatrices[{x}, ideal, vars, order]]];
-check["wrong independent staircase", wrong === $Failed && only["staircase-miss"]];
+check["wrong independent staircase", wrong === $Failed && MemberQ[new[], "staircase-miss"] &&
+    FreeQ[new[], "ready" | "apply"]];
 check["no allocation after rejection", FFAllAlgs[] === {}];
 
 mark[];
 sys = BuildTargetCompanionMatrices[{x}, ideal, vars, order];
 check["independent staircase", ListQ[sys] && sys[[2]] === {a,b} && sys[[3]] === {x,y,1}];
-check["learn same field", new[] === {"learn","provisional"}];
+check["native companion learning and validation", new[] === learned];
+mark[];
+check["no automatic probe calls", SPQRTraceProbes[sys] === {} && new[] === {}];
 check["duplicate field rejected", Quiet[SPQRTraceProbes[sys, {{1, point}, {1, point}}]] === $Failed];
+check["bad point rejected", Quiet[SPQRTraceProbes[sys, {{1, {7}}}]] === $Failed && new[] === {}];
 mark[];
 samples = SPQRTraceProbes[sys, ordinary];
 check["custom probes", samples === Map[Function[row, {First[row], Last[row],
     Mod[Flatten[mat /. Thread[{a,b} -> Last[row]]], FFPrimeNo[First[row]]]}], ordinary]];
-check["three independent fields", new[] === {"probe","probe","ready"}];
+check["explicit samples replay the learned trace", new[] === ConstantArray["apply", 3]];
 mark[];
-check["probes idempotent", SPQRTraceProbes[sys] === {} && new[] === {}];
+check["single explicit sample", SPQRTraceProbes[sys, Take[ordinary, 1]] === Take[samples, 1] &&
+    new[] === {"apply"}];
+mark[];
+check["automatic remains a no-op", SPQRTraceProbes[sys, Automatic] === {} && new[] === {}];
 check["untraced companion", ReconstructTargetCompanionMatrices[sys, options,
     "cmat" -> True, "Tracing" -> False] === {mat}];
 check["fresh solves", only["bypass"]];
@@ -84,35 +93,49 @@ cm = BuildCompanionMatrices[ideal, vars, order, "Tracing" -> False];
 check["disable at source", only["bypass"]];
 mark[];
 check["untraced probe", SPQRTraceProbes[cm] === {} && new[] === {}];
+check["explicit untraced sample", Length[SPQRTraceProbes[cm, Take[ordinary, 1]]] === 1 &&
+    new[] === {"bypass"}];
+mark[];
 sys = BuildTargetCompanionMatrices[{x^3}, cm];
 check["reused companion", ReconstructTargetCompanionMatrices[sys, options] === {a b}];
 check["inherited bypass", only["bypass"]];
 mark[];
 check["explicit enable", ReconstructTargetCompanionMatrices[sys, options, "Tracing" -> True] === {a b}];
-check["enable starts learning", Take[new[],UpTo[4]] === {"learn","probe","probe","ready"}];
+check["enable starts native learning", enabledDuringReconstruction[]];
 mark[];
 FFGraphOutput[First[sys], First[sys[[4]]]];
 check["restored untraced flag", FFGraphEvaluate[First[sys], point] === Flatten[(a b /. Thread[{a,b}->point]) IdentityMatrix[3]] &&
      only["bypass"]];
+mark[];
+check["re-enable reuses native trace",
+    ReconstructTargetCompanionMatrices[sys, options, "Tracing" -> True] === {a b} &&
+    only["apply"]];
+mark[];
+check["inherited bypass after re-enable", ReconstructTargetCompanionMatrices[sys, options] === {a b} &&
+    only["bypass"]];
 FFDeleteGraph[First[sys]];
 
 Do[
     mark[];
     sys = BuildPolynomialSystem[{x^3, y^3}, ideal, vars, order, "Tracing" -> mode];
+    check[{"division learning", mode}, If[mode, new[] === learned, only["bypass"]]];
+    mark[];
     check[{"division", mode}, ReconstructPolynomialRemainder[sys, options] === {a b, -b^2/a}];
-    check[{"division worker", mode}, If[mode, MemberQ[new[], "ready"], only["bypass"]]];
+    check[{"division worker", mode}, If[mode, only["apply"], only["bypass"]]];
     mark[];
     check[{"division override", mode}, ReconstructPolynomialRemainder[sys, options, "Tracing" -> !mode] === {a b, -b^2/a}];
-    check[{"division override worker", mode}, If[mode, only["bypass"], MemberQ[new[], "ready"]]];
+    check[{"division override worker", mode}, If[mode, only["bypass"], enabledDuringReconstruction[]]];
     FFDeleteGraph[First[sys]];
     mark[];
     sys = BuildEliminationSystems[ideal, {}, vars, order, "Tracing" -> mode];
+    check[{"GB learning", mode}, If[mode, new[] === learned, only["bypass"]]];
+    mark[];
     gb = ReconstructEliminationSystems[sys, options];
     check[{"GB", mode}, Sort[gb] === Sort[{x^2+a y,x y+b,y^2-(b/a)x}]];
-    check[{"GB worker", mode}, If[mode, MemberQ[new[], "ready"], only["bypass"]]];
+    check[{"GB worker", mode}, If[mode, only["apply"], only["bypass"]]];
     mark[];
     check[{"GB override", mode}, ReconstructEliminationSystems[sys, options, "Tracing" -> !mode] === gb];
-    check[{"GB override worker", mode}, If[mode, only["bypass"], MemberQ[new[], "ready"]]];
+    check[{"GB override worker", mode}, If[mode, only["bypass"], enabledDuringReconstruction[]]];
     FFDeleteGraph[First[sys]],
     {mode, {False,True}}];
 
@@ -123,20 +146,30 @@ check["both elimination stages bypass", only["bypass"]];
 sys = BuildTargetCompanionMatrices[{1/x, x^3}, ideal, vars, order];
 check["mixed rational targets", ReconstructTargetCompanionMatrices[sys, "PrintDebugInfo" -> 0] === {-y/b, a b}];
 sys = BuildCompanionMatrices[{x^2-2}, {x}, order];
-check["no physical parameters", Length[SPQRTraceProbes[sys]] === 3];
+check["no physical parameters", ListQ[sys] && SPQRTraceProbes[sys] === {}];
 FFDeleteGraph[First[sys]];
 sys = BuildTargetCompanionMatrices[{x}, ideal, vars, order];
 recovered = SPQRTraceProbes[sys, Prepend[Rest[ordinary] ~Join~ {{4,point}}, {1, {0,3}}]];
-check["rejected sample replaced", ListQ[recovered] && recovered[[All,1]] === {2,3,4}];
+check["explicit samples skip rejected points", ListQ[recovered] && recovered[[All,1]] === {2,3,4}];
 FFDeleteGraph[First[sys]];
-sys = BuildTargetCompanionMatrices[{x^3}, ideal, vars, order];
 mark[];
-unavailable = Block[{FiniteFlow32`FFGraphEvaluate = Function[Null, $Failed]},
-    Quiet[ReconstructTargetCompanionMatrices[sys, options], SPQRTraceProbes::failed]];
-check["fallback on unavailable probe fields", unavailable === {a b} && only["bypass"]];
+(* Any Wolfram-side scheduling would trigger this sentinel during construction
+   or reconstruction. Validation should finish before the builder returns. *)
+calls = 0;
+result = Block[{FiniteFlow32`FFGraphEvaluate = Function[Null, calls++; $Failed]},
+    sys = BuildTargetCompanionMatrices[{x^3}, ideal, vars, order];
+    check["builder returns a validated trace", new[] === learned];
+    mark[];
+    ReconstructTargetCompanionMatrices[sys, options]];
+check["no Wolfram-side scheduling", calls === 0 && result === {a b}];
+check["native replay after learning", only["apply"]];
 mark[];
-check["retry after failed probes", ReconstructTargetCompanionMatrices[sys, options] === {a b} &&
-    Take[new[],UpTo[3]] === {"probe","probe","ready"}];
+check["failed override", Quiet[ReconstructTargetCompanionMatrices[sys, options,
+    "Tracing" -> False, "MaxDegree" -> 0]] === $Failed];
+check["failed override bypass", only["bypass"]];
+mark[];
+check["restored after failed override", ReconstructTargetCompanionMatrices[sys, options] === {a b} &&
+    only["apply"]];
 FFDeleteGraph[First[sys]];
 check["graphs released", FFAllAlgs[] === {}];
 Print[passed, " tracing checks passed, ", Length[failures], " failed."];

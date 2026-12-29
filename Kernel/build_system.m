@@ -77,7 +77,7 @@ BuildPolynomialSystem[targets_List, ideal_List, vars_List, opts : OptionsPattern
                 MonomialOrder -> "DegreeReverseLexicographic", "Tracing" -> tracing,
                 "StandardMonomials" -> OptionValue["StandardMonomials"]] =!= True, $Failed,
             FFGraphOutput[graph, "division"] === $Failed, $Failed,
-            True, rememberTracing[graph, tracing]; FFPolyDivLearn[graph, vars]
+            True, FFPolyDivLearn[graph, vars]
         ],
         keep = Select[vars, !MemberQ[elim, #]&];
         data = BuildEliminationSystems[generators, elim, keep, "MonomialOrder" -> DegreeReverseLexicographic,

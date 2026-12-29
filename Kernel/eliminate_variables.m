@@ -155,7 +155,6 @@ eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_, tracing_] := 
 	If[!ListQ[support] || !FreeQ[support, aux],
 		FFDeleteGraph[graph]; Message[BuildEliminationSystems::learn]; Return[$Failed]
 	];
-	If[generators =!= {}, rememberTracing[graph, tracing, elim === {} && support =!= {}]];
 	eliminationData[graph, params, node, support]
 ];
 
