@@ -46,7 +46,7 @@ BuildCharacteristicPolynomials[{graph_, params_List, basis_List, nodes_List, _Li
 
 
 Options[ReconstructCharacteristicPolynomials] = {
-	"PrintDebugInfo" -> 1, "DeleteGraph" -> True, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads
+	"PrintDebugInfo" -> 1, "DeleteGraph" -> True, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads, "Tracing" -> Automatic
 };
 ReconstructCharacteristicPolynomials::index = "The coefficient indices `1` are out of range.";
 ReconstructCharacteristicPolynomials[$Failed, ___] := $Failed;
@@ -59,7 +59,7 @@ ReconstructCharacteristicPolynomials[{graph_, params_List, basis_List, nodes_Lis
 	];
 	(* As with Part, negative indices count from the highest power. *)
 	elements = Range[n + 1][[indices]];
-	options = {"MaxDegree" -> 1000, "MaxPrimes" -> 200, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
+	options = {"Tracing" -> OptionValue["Tracing"], "MaxDegree" -> 1000, "MaxPrimes" -> 200, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
 		"NThreads" -> OptionValue["NThreads"]};
 	result = Catch[
 		If[count == 0 || elements === {}, Throw[{}, matrixFailure]];
@@ -77,7 +77,8 @@ ReconstructCharacteristicPolynomials[{graph_, params_List, basis_List, nodes_Lis
 ];
 
 
-Options[SPQRDet] = {"PrintDebugInfo" -> 1, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads};
+Options[SPQRDet] = {"PrintDebugInfo" -> 1, "Mod" -> False, "FFPrimeNo" -> 0, "NThreads" -> FFNThreads,
+	"Tracing" -> Automatic};
 SPQRDet::square = "Expected a square matrix.";
 SPQRDet[matrix_, OptionsPattern[]] := Module[
 	{graph, params, entries, input, data, result},
@@ -90,6 +91,7 @@ SPQRDet[matrix_, OptionsPattern[]] := Module[
 		input = matrixNode[graph, FFAlgRatExprEval, {"in"}, params, entries];
 		data = BuildCharacteristicPolynomials[{graph, params, Range[Length[matrix]], {input}, {}}, 1];
 		ReconstructCharacteristicPolynomials[data, {1}, "DeleteGraph" -> False,
+			"Tracing" -> OptionValue["Tracing"],
 			"Mod" -> OptionValue["Mod"], "FFPrimeNo" -> OptionValue["FFPrimeNo"],
 			"PrintDebugInfo" -> OptionValue["PrintDebugInfo"], "NThreads" -> OptionValue["NThreads"]],
 		matrixFailure
@@ -108,7 +110,7 @@ BuildEliminationSystems::vars = "Supply disjoint lists of distinct variable symb
 BuildEliminationSystems::learn = "FiniteFlow32 could not learn a Gröbner basis for the elimination ideal.";
 FindEliminationMonomials::prime = "Modulus must be Automatic or a FiniteFlow32 prime, such as FFPrimeNo[0].";
 
-eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_] := Module[
+eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_, tracing_] := Module[
 	{vars = Join[elim, keep], params, graph, generators, support, learn, aux, node = "groebner"},
 	If[!DuplicateFreeQ[vars] || !MatchQ[vars, {___Symbol}] ||
 		!MatchQ[extra, {___Symbol}] || !DisjointQ[vars, extra],
@@ -122,7 +124,7 @@ eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_] := Module[
 
 	learn[polys_, variables_] := Module[{},
 		If[FFAlgGroebner[graph, node, polys, variables, params,
-				MonomialOrder -> "DegreeReverseLexicographic", EliminateVariables -> elim] =!= True ||
+				MonomialOrder -> "DegreeReverseLexicographic", EliminateVariables -> elim, "Tracing" -> tracing] =!= True ||
 			FFGraphOutput[graph, node] === $Failed ||
 			(prime =!= Automatic && FFSetLearningOptions[graph, node, "PrimeNo" -> prime] === $Failed),
 			Return[Missing["InvalidGraph"]]
@@ -153,10 +155,11 @@ eliminationGraph[ideal_List, elim_List, keep_List, extra_, prime_] := Module[
 	If[!ListQ[support] || !FreeQ[support, aux],
 		FFDeleteGraph[graph]; Message[BuildEliminationSystems::learn]; Return[$Failed]
 	];
+	If[generators =!= {}, rememberTracing[graph, tracing, elim === {} && support =!= {}]];
 	eliminationData[graph, params, node, support]
 ];
 
-Options[FindEliminationMonomials] = {"MonomialOrder" -> Lexicographic, "Modulus" -> Automatic};
+Options[FindEliminationMonomials] = {"MonomialOrder" -> Lexicographic, "Modulus" -> Automatic, "Tracing" -> True};
 FindEliminationMonomials[ideal_List, elim_List, keep_List, opts : OptionsPattern[]] := Module[
 	{prime, data},
 	If[!validOptionsQ[FindEliminationMonomials, {opts}], Return[$Failed]];
@@ -165,16 +168,16 @@ FindEliminationMonomials[ideal_List, elim_List, keep_List, opts : OptionsPattern
 		prime = SelectFirst[Range[0, FFNAvailablePrimes[] - 1], FFPrimeNo[#] === prime&, $Failed];
 		If[prime === $Failed, Message[FindEliminationMonomials::prime]; Return[$Failed]]
 	];
-	data = eliminationGraph[ideal, elim, keep, {}, prime];
+	data = eliminationGraph[ideal, elim, keep, {}, prime, OptionValue["Tracing"]];
 	If[data === $Failed, Return[$Failed]];
 	FFDeleteGraph[First[data]];
 	Last[data]
 ];
 
-Options[BuildEliminationSystems] = {"MonomialOrder" -> Lexicographic, "ExtraParams" -> {}};
+Options[BuildEliminationSystems] = {"MonomialOrder" -> Lexicographic, "ExtraParams" -> {}, "Tracing" -> True};
 BuildEliminationSystems[ideal_List, elim_List, keep_List, opts : OptionsPattern[]] := Module[{},
 	If[!validOptionsQ[BuildEliminationSystems, {opts}], Return[$Failed]];
-	eliminationGraph[ideal, elim, keep, OptionValue["ExtraParams"], Automatic]
+	eliminationGraph[ideal, elim, keep, OptionValue["ExtraParams"], Automatic, OptionValue["Tracing"]]
 ];
 
 ReconstructEliminationSystems::terms = "TakeTerms must be All or one list of valid positive coefficient indices per polynomial. The support lengths are `1`.";
@@ -183,7 +186,7 @@ ReconstructEliminationSystems::prime = "FFPrimeNo must be an integer from 0 to `
 Options[ReconstructEliminationSystems] = {
 	"DeleteGraph" -> True, "PrintDebugInfo" -> 1, "Vector" -> False,
 	"Mod" -> False, "FFPrimeNo" -> 0, "TakeTerms" -> All, "MultiplyOutputBy" -> 1,
-	"NThreads" -> FFNThreads, "Reconstruct" -> True
+	"NThreads" -> FFNThreads, "Reconstruct" -> True, "Tracing" -> Automatic
 };
 ReconstructEliminationSystems[$Failed, ___] := $Failed;
 ReconstructEliminationSystems[{graph_, params_List, indices_List, {node_}, support_List}, OptionsPattern[]] := Module[
@@ -221,7 +224,7 @@ ReconstructEliminationSystems[{graph_, params_List, indices_List, {node_}, suppo
 	rec = If[OptionValue["Mod"], FFReconstructFunctionMod, FFReconstructFunction];
 	values = If[count == 0, {}, reconstructCoefficients[graph, output, params, rec,
 		"MaxDegree" -> 1000, "MaxPrimes" -> 200, "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
-		"StartingPrimeNo" -> prime,
+		"StartingPrimeNo" -> prime, "Tracing" -> OptionValue["Tracing"],
 		"NThreads" -> OptionValue["NThreads"]]];
 	If[OptionValue["DeleteGraph"], FFDeleteGraph[graph]];
 	If[!ListQ[values] || Length[values] =!= count, Return[$Failed]];

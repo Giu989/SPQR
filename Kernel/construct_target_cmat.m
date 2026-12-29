@@ -31,7 +31,7 @@ BuildTargetCompanionMatrices[targets_List, ideal_List, vars_List, opts : Options
 	If[!validOptionsQ[BuildTargetCompanionMatrices, {opts}], Return[$Failed]];
 	polys = Select[targets, PolynomialQ[#, vars] &];
 	If[Length[polys] == Length[targets],
-		Return[polynomialMatrices[polys, ideal, vars, extra, debug]]];
+		Return[polynomialMatrices[polys, ideal, vars, extra, debug, OptionValue["Tracing"]]]];
 
 	(* Quotient denominators require a checked inverse. In a mixed batch,
 	   get the variable matrices and all polynomial targets in one division
@@ -39,7 +39,7 @@ BuildTargetCompanionMatrices[targets_List, ideal_List, vars_List, opts : Options
 	If[!ListQ[extra], Message[BuildPolynomialSystem::input]; Return[$Failed]];
 	known = DeleteDuplicates[Join[vars, polys]];
 	extra = Join[Complement[Variables[targets], vars], extra];
-	data = polynomialMatrices[known, ideal, vars, extra, debug];
+	data = polynomialMatrices[known, ideal, vars, extra, debug, OptionValue["Tracing"]];
 	If[data === $Failed, Return[$Failed]];
 	result = matrixExpressions[targets, data, known];
 	If[result === $Failed, FFDeleteGraph[First[data]]];
@@ -126,7 +126,7 @@ matrixExpressions[targets_, {graph_, params_, basis_, nodes_, vars_}, known_] :=
 
 Options[ReconstructTargetCompanionMatrices] = {
 	"cmat" -> False, "DeleteGraph" -> True, "Vector" -> False, "PrintDebugInfo" -> 1,
-	"MaxPrimes" -> 200, "MaxDegree" -> 1000, "NThreads" -> FFNThreads
+	"MaxPrimes" -> 200, "MaxDegree" -> 1000, "NThreads" -> FFNThreads, "Tracing" -> Automatic
 };
 ReconstructTargetCompanionMatrices[$Failed, OptionsPattern[]] := $Failed;
 ReconstructTargetCompanionMatrices[{graph_, params_List, basis_List, nodes_List, _List}, OptionsPattern[]] := Module[
@@ -141,7 +141,7 @@ ReconstructTargetCompanionMatrices[{graph_, params_List, basis_List, nodes_List,
 			matrixNode[graph, FFAlgTake, nodes, Tuples[{Range[count], (First[row] - 1) n + Range[n]}]]
 		];
 		matrixOutput[graph, output];
-		reconstructCoefficients[graph, output, params, FFReconstructFunction, "MaxDegree" -> OptionValue["MaxDegree"],
+		reconstructCoefficients[graph, output, params, FFReconstructFunction, "Tracing" -> OptionValue["Tracing"], "MaxDegree" -> OptionValue["MaxDegree"],
 			"MaxPrimes" -> OptionValue["MaxPrimes"], "PrintDebugInfo" -> OptionValue["PrintDebugInfo"],
 			"NThreads" -> OptionValue["NThreads"]],
 		matrixFailure

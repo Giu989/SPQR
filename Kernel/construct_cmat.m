@@ -2,7 +2,7 @@
 
 BuildCompanionMatrices::basis = "Expected a nonempty finite basis of standard monomials consistent with the ideal and variable order.";
 BuildCompanionMatrices::irreds = "The positional irreds argument is deprecated and ignored. The basis is determined by msolve and returned in part 3 of the result.";
-Options[BuildCompanionMatrices] = {"MonomialOrder" -> Lexicographic, "PrintDebugInfo" -> 0, "ExtraParams" -> {}};
+Options[BuildCompanionMatrices] = {"MonomialOrder" -> Lexicographic, "PrintDebugInfo" -> 0, "ExtraParams" -> {}, "Tracing" -> True};
 
 (* Distinguish an old positional basis from options supplied as a list. *)
 legacyBasisQ[expr_] := expr === {} || !OptionQ[expr];
@@ -13,13 +13,13 @@ BuildCompanionMatrices[ideal_List, vars_List, _?legacyBasisQ, opts : OptionsPatt
 );
 BuildCompanionMatrices[ideal_List, vars_List, opts : OptionsPattern[]] := Module[{},
     If[!validOptionsQ[BuildCompanionMatrices, {opts}], Return[$Failed]];
-    polynomialMatrices[vars, ideal, vars, OptionValue["ExtraParams"], OptionValue["PrintDebugInfo"]]
+    polynomialMatrices[vars, ideal, vars, OptionValue["ExtraParams"], OptionValue["PrintDebugInfo"], OptionValue["Tracing"]]
 ];
 
 (* Each block consists of NF(t b) for b in the msolve basis. Include the
    basis and its border even if the requested targets are all constants.
    A new standard monomial on the border fails PolyDiv's support check. *)
-polynomialMatrices[polys_, ideal_, vars_, extra_, debug_] := Module[
+polynomialMatrices[polys_, ideal_, vars_, extra_, debug_, tracing_] := Module[
     {basis, blocks, contents, targets, system, graph, learned, n, columns, rowIndex,
      checks, indices, nodes, result},
     basis = FindIrreducibleMonomials[ideal, vars, "MonomialOrder" -> DegreeReverseLexicographic];
@@ -33,7 +33,8 @@ polynomialMatrices[polys_, ideal_, vars_, extra_, debug_] := Module[
     targets = DeleteDuplicates[Join[Flatten[blocks, 1], basis,
         Flatten[Outer[Times, vars, basis]], 1 / Select[contents, !NumberQ[#] &]]];
     system = BuildPolynomialSystem[targets, ideal, vars, "MonomialOrder" -> DegreeReverseLexicographic,
-        "ExtraParams" -> extra, "PrintDebugInfo" -> debug];
+        "ExtraParams" -> extra, "PrintDebugInfo" -> debug, "Tracing" -> tracing,
+        "StandardMonomials" -> (Exponent[#, vars] & /@ basis)];
     If[system === $Failed, Return[$Failed]];
     graph = First[system];
     learned = divisionBasis[system];
